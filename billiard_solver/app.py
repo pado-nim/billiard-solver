@@ -147,6 +147,8 @@ class App:
                 self.msg = f"{kor} 모드인데 빨간 공이 {n_red}개 보여요. 3구면 모드를 '3구(3쿠션)'으로 바꾸세요"
             elif reason == "need_3_balls":
                 self.msg = f"{kor} 모드: 공이 {len(det.balls)}개만 보여요 (공이 가려졌는지 확인)"
+            elif reason == "no_uturn" and not shots:
+                self.msg = "유턴 끌어치기 경로 없음 (1적구 맞고 돌아와 2적구로 가는 길이 없어요). F9로 끄면 일반 샷"
             elif shots:
                 sh = shots[0]
                 self.msg = (f"[{kor}] 1순위: 각도 {sh.angle:.2f}° · 힘 {sh.power:.0f}% · "
@@ -406,15 +408,19 @@ class App:
     def redraw(self):
         self.canvas.delete("all")
         k = self.scale
+        thin = self.cfg.get("thin_lines") or self.cfg.get("draw_mode")
+        prims = []
         if self.preview is not None:
             det, pv = self.preview
-            for p in render.build_preview(det, pv, self.cfg["cue_color"], scale=k):
-                self._draw(p)
+            prims = render.build_preview(det, pv, self.cfg["cue_color"], scale=k)
         elif self.last is not None:
             det, shots, setup = self.last
-            for p in render.build(det, shots, setup, self.cfg["mode"], self.cfg["cue_color"],
-                                  show_all=self.show_all, selected=self.selected, scale=k):
-                self._draw(p)
+            prims = render.build(det, shots, setup, self.cfg["mode"], self.cfg["cue_color"],
+                                 show_all=self.show_all, selected=self.selected, scale=k)
+        if thin and prims:
+            prims = render.thin(prims, det.radius)
+        for p in prims:
+            self._draw(p)
         self._last_status = None
         self._draw_status()
 
@@ -437,12 +443,15 @@ class App:
             if len(pts) < 2:
                 return
             flat = [v for xy in pts for v in xy]
+            if w == 0:                                   # 가는 선 모드: 정확히 1px
+                c.create_line(*flat, fill=col, width=1, dash=(6, 4) if dashed else None)
+                return
             w = max(1, int(w * self.scale))
             c.create_line(*flat, fill="#000000", width=w + 2, dash=(8, 6) if dashed else None)
             c.create_line(*flat, fill=col, width=w, dash=(8, 6) if dashed else None)
         elif p[0] == "circle":
             _, (x, y), r, col, w = p
-            c.create_oval(x - r, y - r, x + r, y + r, outline=col, width=max(1, int(w * self.scale)))
+            c.create_oval(x - r, y - r, x + r, y + r, outline=col, width=1 if w == 0 else max(1, int(w * self.scale)))
         elif p[0] == "dot":
             _, (x, y), r, col = p
             c.create_oval(x - r, y - r, x + r, y + r, fill=col, outline="")

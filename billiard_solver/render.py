@@ -89,7 +89,7 @@ def build(det, shots, setup, mode, cue_color, show_all=True, selected=0, scale=1
     for rank, sh in enumerate(shots):
         first = "  (쿠션 먼저: 최후 수단)" if getattr(sh, "first_cushion", False) else ""
         if tuple(sh.english) != (0.0, 0.0):
-            first += "  (힘 100%로 끝까지)" if sh.english[0] == 0 and sh.english[1] <= -0.6 else "  (스핀 세기는 추정)"
+            first += "  (유턴 끌어치기 · 힘 100%)" if sh.english[0] == 0 and sh.english[1] <= -0.6 else "  (스핀 세기는 추정)"
         lines.append(f"#{rank + 1}  각도 {sh.angle:6.2f}°  힘 {sh.power:.0f}%  당점 {english_text(sh.english)}  "
                      f"쿠션 {sh.cushions}  안정성 {sh.robust:.0%}{first}")
     for i, t in enumerate(lines):
@@ -107,6 +107,23 @@ def build(det, shots, setup, mode, cue_color, show_all=True, selected=0, scale=1
     dx = cue[0] - r - 12 * k - R if cue[0] + r + 300 * k > x1 else cue[0] - r - 12 * k - R
     prims += cue_diagram(dx, cue[1], R, sel.english, scol)
     return prims
+
+
+def thin(prims, r):
+    """가는 선 모드 (끌어치기처럼 미세 조준용): 경로·링은 1px로, 고스트볼 링엔 중심점을 찍는다."""
+    out = []
+    for p in prims:
+        if p[0] == "line":
+            _, pts, col, w, dashed = p
+            out.append(("line", pts, col, 0, dashed))     # 0 = 머리카락 굵기 (화면 배율과 상관없이 1px, 검은 테두리 없음)
+        elif p[0] == "circle":
+            _, c, rr, col, w = p[:5]
+            out.append(("circle", c, rr, col, 0))
+            if abs(rr - r) < 1.5:                    # 고스트볼(공 크기 원) → 중심점
+                out.append(("dot", c, 2.0, col))
+        else:
+            out.append(p)
+    return out
 
 
 PREVIEW = "#ff4fd8"      # 내 조준 경로

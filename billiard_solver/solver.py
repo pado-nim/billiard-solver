@@ -141,8 +141,14 @@ class Solver:
         return trace_ball(s["pos"][s["cue"]], angle, speed, s["pos"], {s["cue"]},
                           s["box"], s["r"], s["L"], self.p, english=self.english)
 
+    def _judge(self, tr, s):
+        good, cush = judge(tr, self.mode, s["targets"], s["forbidden"], s["need"])
+        if good and self.draw_mode and not uturn_ok(tr, s):
+            return False, cush
+        return good, cush
+
     def _ok(self, s, ang, pw):
-        return judge(self.simulate(s, ang, pw), self.mode, s["targets"], s["forbidden"], s["need"])[0]
+        return self._judge(self.simulate(s, ang, pw), s)[0]
 
     def _refine(self, s, center, pw, span, fine=0.05):
         """center 주변 ±span도를 fine 간격으로 훑어, 가운데에서 가장 가까운 성공 구간의 (중심, 폭)."""
@@ -217,7 +223,7 @@ class Solver:
             ok = []
             for a in angles:
                 tr = self.simulate(s, a, pw)
-                good, _ = judge(tr, self.mode, s["targets"], s["forbidden"], s["need"])
+                good, _ = self._judge(tr, s)
                 ok.append(good)
             for start, length in _runs(ok):
                 center = (start + (length - 1) / 2.0) * step % 360
@@ -241,7 +247,7 @@ class Solver:
                 pw = mid
                 lo, hi = self._power_range(s, ang, pw)
         tr = self.simulate(s, ang, pw)
-        good, cush = judge(tr, self.mode, s["targets"], s["forbidden"], s["need"])
+        good, cush = self._judge(tr, s)
         if not good:
             return None
         k = _score_event_index(tr, s["targets"], s["need"])
@@ -320,13 +326,19 @@ DRAW = (0.0, -MAX_TIP)       # 끌어치기 모드 당점: 6시 2팁 (게임 초
 
 
 def _solve_draw_impl(self, s, top_n):
-    """끌어치기 모드: 모든 샷을 맨 아래 당점, 힘 100%로 (끌어치기는 항상 끝까지 당겨서 친다). 공 먼저 → 쿠션 먼저."""
+    """끌어치기 모드 = 유턴 예술구: 1적구를 맞고 역회전으로 유턴해서 돌아오며 2적구를 맞히는 샷만.
+    당점 맨 아래, 힘 100%. 2적구 전에 쿠션 없이 바로 돌아오는 샷 우선."""
     try:
         shots = self._search(s, DRAW, self.angle_step, (100,))
     finally:
         self.english = (0.0, 0.0)
-    tiers = [[x for x in shots if not x.first_cushion], [x for x in shots if x.first_cushion]]
+    def cush_before_score(x):
+        k = x.score_index if x.score_index >= 0 else len(x.trace.events) - 1
+        return sum(1 for e in x.trace.events[:k] if e.kind == "cushion")
+    tiers = [[x for x in shots if cush_before_score(x) == 0], [x for x in shots if cush_before_score(x) > 0]]
     tiers = [[x for x in t if x.robust >= self.MIN_ROBUST] for t in tiers]
+    if not any(tiers):
+        self.fail_reason = "no_uturn"
     picked = []
     for tier in tiers:
         for sh in sorted(tier, key=lambda x: -x.score):
@@ -345,6 +357,24 @@ def _path_len(trace, k):
     pts = trace.points
     end = trace.events[k].idx if 0 <= k < len(trace.events) else len(pts) - 1
     return sum(math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(end))
+
+
+def uturn_ok(tr, s):
+    """끌어치기 유턴 샷: 첫 충돌이 1적구이고, 득점하는 마지막 공을 맞을 때 수구가 처음 친 방향의 반대쪽으로 돌아오는 중."""
+    ev = tr.events
+    if not ev or ev[0].kind != "ball" or ev[0].target not in s["targets"]:
+        return False
+    k = _score_event_index(tr, s["targets"], s["need"])
+    if k <= 0 or k >= len(ev) or ev[k].kind != "ball":
+        return False
+    p0, p1 = tr.points[0], tr.points[ev[0].idx]
+    ux, uy = p1[0] - p0[0], p1[1] - p0[1]
+    q0, q1 = tr.points[ev[k].idx - 1], tr.points[ev[k].idx]
+    vx, vy = q1[0] - q0[0], q1[1] - q0[1]
+    nu, nv = math.hypot(ux, uy), math.hypot(vx, vy)
+    if nu < 1e-6 or nv < 1e-6:
+        return False
+    return (ux * vx + uy * vy) / (nu * nv) < -0.25           # 돌아오는 방향 (처음 방향과 105° 이상)
 
 
 def _score_event_index(trace, targets, need=None):

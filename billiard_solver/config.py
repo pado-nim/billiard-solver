@@ -17,6 +17,7 @@ DEFAULT = {
     "top_n": 3,               # 보여줄 후보 수
     "monitor": 1,             # 모니터 번호 (1 = 주 모니터)
     "use_spin": False,        # 스핀 샷도 찾기 (실측상 효과가 거의 없어 기본 끔)
+    "thin_lines": False,      # 가는 선 (1px). 끌어치기 모드에선 항상 가는 선
     "draw_mode": False,       # 끌어치기 모드: 모든 샷을 당점 맨 아래(6시 2팁)로 계산
 }
 

@@ -160,14 +160,15 @@ def test_cushion_follows_game_guide_by_default():
 
 
 # ---------------------------------------------------------------- 끌어치기 (2026-12-17 연습 모드 영상)
-def _draw_trace(dist_px, power, cut_deg=10.0, english=(0, -2 / 3)):
+def _draw_trace(dist_px, power, cut_deg=10.0, english=(0, -2 / 3), params=None):
     """오른쪽으로 쳐서 dist 떨어진 공을 cut 각도로 맞춘다. 반환: (접촉점, 경로 점들, 접선 방향)"""
     L = 2600.0
     r = 37.0
     box = (r, r, L - r, 1300 - r)
     a = math.radians(cut_deg)
     obj = (300 + dist_px + 2 * r * math.cos(a), 650 + 2 * r * math.sin(a))
-    t = trace_ball((300, 650), 0, Params().v0(power), [obj], set(), box, r, L, Params(), max_events=2,
+    pp = params or Params()
+    t = trace_ball((300, 650), 0, pp.v0(power), [obj], set(), box, r, L, pp, max_events=2,
                    english=english, follow_objects=False)
     k = t.events[0].idx
     return t.points[k], t.points[k:], (math.sin(a), -math.cos(a))
@@ -187,9 +188,10 @@ def test_draw_starts_on_tangent_then_curves_back():
 
 
 def test_draw_weakens_with_distance_like_game_guide():
-    """게임 보조 원: 거리가 멀수록 덜 끌린다."""
-    near = _draw_trace(300, 80)
-    far = _draw_trace(1900, 80)
+    """(감소 모델 동작) 게임 보조 원: 거리가 멀수록 덜 끌린다. 힘 100% 실측 기본값은 감소 없음."""
+    q = Params(draw_decay=1.0, draw_w0=0.98, slide_g=4.0)
+    near = _draw_trace(300, 80, params=q)
+    far = _draw_trace(1900, 80, params=q)
     def back_dir(tr):
         c, pts, _ = tr
         d = (pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1])
@@ -198,8 +200,9 @@ def test_draw_weakens_with_distance_like_game_guide():
 
 
 def test_harder_draw_keeps_more_spin_over_distance():
-    soft = _draw_trace(1500, 60)
-    hard = _draw_trace(1500, 100)
+    q = Params(draw_decay=1.0, draw_w0=0.98, slide_g=4.0)
+    soft = _draw_trace(1500, 60, params=q)
+    hard = _draw_trace(1500, 100, params=q)
     def back_dir(tr):
         c, pts, _ = tr
         d = (pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1])
@@ -214,3 +217,29 @@ def test_draw_mode_recommends_only_bottom_tip():
         assert all(tuple(sh.english) == DRAW for sh in shots)
         assert all(sh.power == 100 for sh in shots)                        # 끌어치기는 항상 100%
         assert all(math.hypot(*sh.english) <= MAX_TIP + 1e-9 for sh in shots)
+
+
+def test_draw_mode_only_uturn_shots():
+    """끌어치기 모드 = 1적구 맞고 유턴해서 2적구. 2적구를 맞을 때 수구는 처음 방향의 반대쪽으로 가고 있어야 한다."""
+    from billiard_solver.solver import uturn_ok
+    n = 0
+    for seed in range(6):
+        sv = Solver(Params(), "4ball", "white", draw_mode=True)
+        shots, s = sv.solve(_table(seed), 3)
+        for sh in shots:
+            assert sh.trace.events[0].kind == "ball"
+            assert uturn_ok(sh.trace, s)
+            n += 1
+    assert n > 0
+
+
+def test_full_power_draw_does_not_weaken_with_distance():
+    """힘 100% 유턴 실측 (궤적 3개, 709~1558px): 거리에 따른 끌림 감소가 안 보인다 → 기본값 감소 없음."""
+    assert Params().draw_decay == 0
+    near = _draw_trace(700, 100)
+    far = _draw_trace(1500, 100)
+    def back_dir(tr):
+        c, pts, _ = tr
+        d = (pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1])
+        return -d[0] / math.hypot(*d)
+    assert abs(back_dir(near) - back_dir(far)) < 0.05

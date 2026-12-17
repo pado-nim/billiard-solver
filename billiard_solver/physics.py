@@ -42,6 +42,7 @@ class Params:
     bend_dist: float = _C("bend_dist")             # 쿠션 뒤 휘어서 각도가 바뀌기까지 거리 (공 반지름 단위)
     draw_w0: float = _C("draw_w0")                 # 끌어치기 최대 당점(2팁)의 역회전 세기 (속도 대비)
     slide_g: float = _C("slide_g")                 # 미끄럼 마찰 가속 (L/s², 계산 속도 단위)
+    draw_decay: float = _C("draw_decay")           # 첫 공까지 가는 동안 역회전이 줄어드는 정도 (0 = 안 줄어듦)
 
     @classmethod
     def from_dict(cls, d):
@@ -268,7 +269,11 @@ def trace_ball(start, angle_deg, speed, balls, skip, box, r, table_len, p: Param
                 lam0 = v_start * v_start / max(p.slide_g, 1e-6)          # 길이 (L)
                 q = 1 - 2 * (trav / L) / max(lam0, 1e-9)
                 x = 1 - math.sqrt(q) if q > 0 else 1.0
-                w_c = max(0.0, (w_max - 2.5 * x) / (1 - x)) if x < 1 else 0.0
+                if p.draw_decay <= 0:
+                    w_c = w_max                                           # 힘 100% 실측: 거리에 따른 감소 안 보임
+                else:
+                    xd = x * p.draw_decay
+                    w_c = max(0.0, (w_max - 2.5 * xd) / (1 - xd)) if xd < 1 else 0.0
                 tx_, ty_ = (vx - vn * nx) * p.ball_loss, (vy - vn * ny) * p.ball_loss
                 sx_, sy_ = tx_ + w_c * vc * dx, ty_ + w_c * vc * dy        # 바닥 접점 미끄럼 속도
                 sl = math.hypot(sx_, sy_)
