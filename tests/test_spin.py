@@ -212,4 +212,5 @@ def test_draw_mode_recommends_only_bottom_tip():
     for seed in range(3):
         shots, _ = Solver(Params(), "4ball", "white", draw_mode=True).solve(_table(seed), 3)
         assert all(tuple(sh.english) == DRAW for sh in shots)
+        assert all(sh.power == 100 for sh in shots)                        # 끌어치기는 항상 100%
         assert all(math.hypot(*sh.english) <= MAX_TIP + 1e-9 for sh in shots)

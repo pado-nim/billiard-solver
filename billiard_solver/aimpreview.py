@@ -412,7 +412,7 @@ def _params_from_guide(guide):
 
 def _geo(sv, s, angle):
     """거리 제한 없는 경로 (감속 0). 무스핀은 직선 물리라 모양이 힘과 상관없다.
-    끌어치기는 힘에 따라 끌리는 정도가 달라서 기준 힘(sv.geo_power, 기본 80%)으로 그린다."""
+    끌어치기는 힘에 따라 끌리는 정도가 달라서 sv.geo_power(끌어치기 모드는 100%)로 그린다."""
     q = Params.from_dict(sv.p.to_dict())
     q.decel = 1e-6
     pw = getattr(sv, "geo_power", 100) if sv.english[1] < 0 else 100
@@ -475,7 +475,7 @@ def analyze(det, aim, cfg, target=None):
         from .solver import DRAW
         matched = None
         sv.english = DRAW
-        sv.geo_power = target.power if target is not None else 80
+        sv.geo_power = 100              # 끌어치기는 항상 힘 100%
     else:
         sv.p, matched = _params_from_guide(aim.get("guide"))
     if target is not None:

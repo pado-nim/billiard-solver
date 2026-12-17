@@ -203,7 +203,8 @@ class Solver:
                 self.p = q
                 if ex or ey:
                     self.english = clamp_tip((ex + rng.gauss(0, 0.08), ey + rng.gauss(0, 0.08)))
-                ok += self._ok(s, ang + rng.gauss(0, 0.12), max(5.0, pw * (1 + rng.gauss(0, 0.07))))
+                pwn = 0.02 if self.draw_mode else 0.07          # 끌어치기는 항상 100%로 친다 → 힘 오차 작음
+                ok += self._ok(s, ang + rng.gauss(0, 0.12), max(5.0, min(100.0, pw * (1 + rng.gauss(0, pwn)))))
         finally:
             self.p, self.english = keep_p, keep_e
         return ok / n
@@ -231,6 +232,8 @@ class Solver:
         ang, win = got
         lo, hi = self._power_range(s, ang, pw)
         mid = round((lo + (hi - lo) * self.power_pick) / 5) * 5
+        if self.draw_mode:
+            mid = pw                              # 끌어치기는 힘 100% 고정
         if mid != pw:
             got2 = self._refine(s, ang, mid, max(win, 0.5))
             if got2 is not None:
@@ -317,9 +320,9 @@ DRAW = (0.0, -MAX_TIP)       # 끌어치기 모드 당점: 6시 2팁 (게임 초
 
 
 def _solve_draw_impl(self, s, top_n):
-    """끌어치기 모드: 모든 샷을 맨 아래 당점으로. 공 먼저 → 쿠션 먼저 순서."""
+    """끌어치기 모드: 모든 샷을 맨 아래 당점, 힘 100%로 (끌어치기는 항상 끝까지 당겨서 친다). 공 먼저 → 쿠션 먼저."""
     try:
-        shots = self._search(s, DRAW, self.angle_step, self.powers)
+        shots = self._search(s, DRAW, self.angle_step, (100,))
     finally:
         self.english = (0.0, 0.0)
     tiers = [[x for x in shots if not x.first_cushion], [x for x in shots if x.first_cushion]]
