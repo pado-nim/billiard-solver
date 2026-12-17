@@ -7,6 +7,7 @@ F2를 누르면 화면을 한 장 찍어서 테이블과 공을 찾고, 득점 �
   F4  내 공 색 (흰공/노란공)               F5  내 조준 시뮬레이션 (지금 조준대로 치면 어떻게 되나)
   F6  모드: 4구 → 4구 마무리(3쿠션) → 3구(3쿠션)
   F7  다음 후보                            F8  후보 전부 / 하나만
+  F9  끌어치기 모드 켜기/끄기 (모든 샷을 당점 맨 아래로 계산)
   Ctrl+Shift+Q  종료
 
 파일은 settings.json(모드·공 색) 하나만 쓴다. 기록·로그는 남기지 않는다.
@@ -27,7 +28,7 @@ from .solver import MODES
 TRANSPARENT = "#010101"
 user32 = ctypes.windll.user32 if sys.platform == "win32" else None
 
-VK = {"F2": 0x71, "F3": 0x72, "F4": 0x73, "F5": 0x74, "F6": 0x75, "F7": 0x76, "F8": 0x77,
+VK = {"F2": 0x71, "F3": 0x72, "F4": 0x73, "F5": 0x74, "F6": 0x75, "F7": 0x76, "F8": 0x77, "F9": 0x78,
       "CTRL": 0x11, "SHIFT": 0x10, "Q": 0x51}
 
 
@@ -214,6 +215,8 @@ class App:
             self.next_candidate()
         if self.pressed("F8"):
             self.toggle_all()
+        if self.pressed("F9"):
+            self.toggle_draw()
 
     # ---------- 동작 ----------
     def on_f2(self):
@@ -323,6 +326,16 @@ class App:
             self.solve()
             return
         self.msg = f"내 공: {name}. F2: 분석"
+        self.redraw()
+
+    def toggle_draw(self):
+        on = not self.cfg.get("draw_mode", False)
+        self._set_cfg("draw_mode", on)
+        if self.last is not None and not self.busy and not self.live:
+            self.msg = f"끌어치기 모드 {'켬' if on else '끔'} → 다시 분석"
+            self.solve()
+            return
+        self.msg = "끌어치기 모드 켬: 모든 샷을 당점 맨 아래(6시 2팁)로" if on else "끌어치기 모드 끔: 무스핀 기본"
         self.redraw()
 
     def toggle_spin(self):

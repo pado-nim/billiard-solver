@@ -4,7 +4,7 @@ import random
 from billiard_solver.detector import detect
 from billiard_solver.physics import Params, trace_ball
 from billiard_solver.render import english_text
-from billiard_solver.solver import Solver, judge
+from billiard_solver.solver import MAX_TIP, Solver, judge
 from tests import synth
 
 BOX = (0, 0, 1000, 500)
@@ -157,3 +157,59 @@ def test_weak_shots_are_not_recommended():
 def test_cushion_follows_game_guide_by_default():
     """기본값: 쿠션 반사는 흰 안내선 그대로 (v2.2.1과 같음)."""
     assert Params().bend_dist == 0
+
+
+# ---------------------------------------------------------------- 끌어치기 (2026-12-17 연습 모드 영상)
+def _draw_trace(dist_px, power, cut_deg=10.0, english=(0, -2 / 3)):
+    """오른쪽으로 쳐서 dist 떨어진 공을 cut 각도로 맞춘다. 반환: (접촉점, 경로 점들, 접선 방향)"""
+    L = 2600.0
+    r = 37.0
+    box = (r, r, L - r, 1300 - r)
+    a = math.radians(cut_deg)
+    obj = (300 + dist_px + 2 * r * math.cos(a), 650 + 2 * r * math.sin(a))
+    t = trace_ball((300, 650), 0, Params().v0(power), [obj], set(), box, r, L, Params(), max_events=2,
+                   english=english, follow_objects=False)
+    k = t.events[0].idx
+    return t.points[k], t.points[k:], (math.sin(a), -math.cos(a))
+
+
+def _back_amount(pts, c, i):
+    """접촉점에서 i번째 점까지: 뒤쪽(-x)으로 간 거리"""
+    return c[0] - pts[i][0]
+
+
+def test_draw_starts_on_tangent_then_curves_back():
+    c, pts, tan = _draw_trace(300, 80)
+    d1 = (pts[1][0] - c[0], pts[1][1] - c[1])
+    n1 = math.hypot(*d1)
+    assert (d1[0] * tan[0] + d1[1] * tan[1]) / n1 > 0.9           # 처음엔 거의 접선
+    assert _back_amount(pts, c, -1) > 0                            # 결국 뒤로 끌려온다
+
+
+def test_draw_weakens_with_distance_like_game_guide():
+    """게임 보조 원: 거리가 멀수록 덜 끌린다."""
+    near = _draw_trace(300, 80)
+    far = _draw_trace(1900, 80)
+    def back_dir(tr):
+        c, pts, _ = tr
+        d = (pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1])
+        return -d[0] / math.hypot(*d)
+    assert back_dir(near) > back_dir(far)
+
+
+def test_harder_draw_keeps_more_spin_over_distance():
+    soft = _draw_trace(1500, 60)
+    hard = _draw_trace(1500, 100)
+    def back_dir(tr):
+        c, pts, _ = tr
+        d = (pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1])
+        return -d[0] / math.hypot(*d)
+    assert back_dir(hard) > back_dir(soft)
+
+
+def test_draw_mode_recommends_only_bottom_tip():
+    from billiard_solver.solver import DRAW
+    for seed in range(3):
+        shots, _ = Solver(Params(), "4ball", "white", draw_mode=True).solve(_table(seed), 3)
+        assert all(tuple(sh.english) == DRAW for sh in shots)
+        assert all(math.hypot(*sh.english) <= MAX_TIP + 1e-9 for sh in shots)

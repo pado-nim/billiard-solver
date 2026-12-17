@@ -40,6 +40,8 @@ class Params:
     side_decay: float = _C("side_decay")           # 쿠션 한 번 맞을 때마다 남는 좌우 회전 비율
     bend_ratio: float = _C("bend_ratio")           # 쿠션 뒤 휘고 나서의 반사 비율 tan(반사)/tan(입사) (실제 공)
     bend_dist: float = _C("bend_dist")             # 쿠션 뒤 휘어서 각도가 바뀌기까지 거리 (공 반지름 단위)
+    draw_w0: float = _C("draw_w0")                 # 끌어치기 최대 당점(2팁)의 역회전 세기 (속도 대비)
+    slide_g: float = _C("slide_g")                 # 미끄럼 마찰 가속 (L/s², 계산 속도 단위)
 
     @classmethod
     def from_dict(cls, d):
@@ -164,35 +166,62 @@ def trace_ball(start, angle_deg, speed, balls, skip, box, r, table_len, p: Param
     top = float(english[1])                   # 공에 처음 맞을 때 쓰이는 상하 회전
 
     bend = None                               # 쿠션 뒤 휘기 전까지 남은 거리(px)와 휜 뒤 방향
+    slide = None                              # 끌어치기: 공 맞은 뒤 미끄러지며 휘는 구간 [ax, ay, dt, 남은 단계]
+    v_start, trav = speed, 0.0                # 첫 공까지 굴러간 거리 (역회전이 줄어드는 정도)
     events = guard = 0
-    while events < max_events and guard < 4 * max_events + 8:
+    while events < max_events and guard < 6 * max_events + 30:
         guard += 1
-        sp = math.hypot(vx, vy)
-        if sp <= p.stop_speed:
-            break
-        dx, dy = vx / sp, vy / sp
-        dist = p.budget(sp) * L
-        if dist <= 0.5:
-            break
-        reach = min(dist, bend[0]) if bend else dist
-        hit = _hit_along(px, py, dx, dy, reach, box, balls, gone, R2)
-        if hit is None:
-            px, py = px + dx * reach, py + dy * reach
-            if bend and reach < dist:            # 휘는 지점: 방향만 바꾸고 계속. 그림엔 안 넣는다 (맞는 지점끼리 직선)
-                v_now = p.speed_from_budget((dist - reach) / L)
-                vx, vy = bend[1] * v_now, bend[2] * v_now
-                bend = None
+        if slide:
+            ax_, ay_, dt, k = slide
+            ddx = (vx * dt + 0.5 * ax_ * dt * dt) * L
+            ddy = (vy * dt + 0.5 * ay_ * dt * dt) * L
+            ln = math.hypot(ddx, ddy)
+            if ln < 1e-6:
+                slide = None
                 continue
+            hit = _hit_along(px, py, ddx / ln, ddy / ln, ln, box, balls, gone, R2)
+            if hit is None:
+                px, py = px + ddx, py + ddy
+                vx, vy = vx + ax_ * dt, vy + ay_ * dt
+                tr.points.append((px, py))
+                slide = None if k <= 1 else [ax_, ay_, dt, k - 1]
+                continue
+            fr = hit[0] / ln
+            px, py = px + ddx * fr, py + ddy * fr
+            vx, vy = vx + ax_ * dt * fr, vy + ay_ * dt * fr
+            slide = None
+            dx, dy = vx / max(math.hypot(vx, vy), 1e-9), vy / max(math.hypot(vx, vy), 1e-9)
             tr.points.append((px, py))
-            break
-        if bend:
-            bend = (bend[0] - hit[0], bend[1], bend[2])
-        px, py = px + dx * hit[0], py + dy * hit[0]
-        v_now = p.speed_from_budget((dist - hit[0]) / L)
-        vx, vy = dx * v_now, dy * v_now
-        tr.points.append((px, py))
-        events += 1
-        bend = None
+            events += 1
+        else:
+            sp = math.hypot(vx, vy)
+            if sp <= p.stop_speed:
+                break
+            dx, dy = vx / sp, vy / sp
+            dist = p.budget(sp) * L
+            if dist <= 0.5:
+                break
+            reach = min(dist, bend[0]) if bend else dist
+            hit = _hit_along(px, py, dx, dy, reach, box, balls, gone, R2)
+            if hit is None:
+                px, py = px + dx * reach, py + dy * reach
+                trav += reach
+                if bend and reach < dist:            # 휘는 지점: 방향만 바꾸고 계속. 그림엔 안 넣는다 (맞는 지점끼리 직선)
+                    v_now = p.speed_from_budget((dist - reach) / L)
+                    vx, vy = bend[1] * v_now, bend[2] * v_now
+                    bend = None
+                    continue
+                tr.points.append((px, py))
+                break
+            if bend:
+                bend = (bend[0] - hit[0], bend[1], bend[2])
+            px, py = px + dx * hit[0], py + dy * hit[0]
+            trav += hit[0]
+            v_now = p.speed_from_budget((dist - hit[0]) / L)
+            vx, vy = dx * v_now, dy * v_now
+            tr.points.append((px, py))
+            events += 1
+            bend = None
 
         if hit[1] == "wall":
             wall = hit[2]
@@ -230,8 +259,27 @@ def trace_ball(start, angle_deg, speed, balls, skip, box, r, table_len, p: Param
                 sub = trace_ball((bx, by), math.degrees(math.atan2(ny, nx)), abs(vn) * p.obj_transfer,
                                  balls, set(others), box, r, table_len, p, max_events=3, follow_objects=False)
                 tr.object_paths[i] = sub.points
-            fol = (p.follow + p.top_k * top) * max(vn, 0.0)
+            vc = math.hypot(vx, vy)
+            if top < -1e-6 and p.draw_w0 > 0:
+                # 끌어치기 (2026-12-17 연습 모드 영상: 게임 보조 원 104장면 + 실제 궤적).
+                # 맞은 직후엔 접선으로 나가고, 남은 역회전 때문에 미끄러지며 뒤로 휜다 (포물선).
+                # 역회전은 첫 공까지 굴러가는 동안 줄어든다: 멀수록, 약하게 칠수록 덜 끌린다.
+                w_max = p.draw_w0 * min(1.0, -top / (2 / 3))
+                lam0 = v_start * v_start / max(p.slide_g, 1e-6)          # 길이 (L)
+                q = 1 - 2 * (trav / L) / max(lam0, 1e-9)
+                x = 1 - math.sqrt(q) if q > 0 else 1.0
+                w_c = max(0.0, (w_max - 2.5 * x) / (1 - x)) if x < 1 else 0.0
+                tx_, ty_ = (vx - vn * nx) * p.ball_loss, (vy - vn * ny) * p.ball_loss
+                sx_, sy_ = tx_ + w_c * vc * dx, ty_ + w_c * vc * dy        # 바닥 접점 미끄럼 속도
+                sl = math.hypot(sx_, sy_)
+                vx, vy = tx_, ty_
+                if w_c > 0 and sl > 1e-6:
+                    T = 2 / 7 * sl / p.slide_g
+                    K = 12
+                    slide = [-p.slide_g * sx_ / sl, -p.slide_g * sy_ / sl, T / K, K]
+            else:
+                fol = (p.follow + p.top_k * top) * max(vn, 0.0)
+                vx, vy = (vx - vn * nx + fol * nx) * p.ball_loss, (vy - vn * ny + fol * ny) * p.ball_loss
             top = 0.0                              # 상하 회전은 첫 충돌에서 쓰인다
             side *= 0.8
-            vx, vy = (vx - vn * nx + fol * nx) * p.ball_loss, (vy - vn * ny + fol * ny) * p.ball_loss
     return tr

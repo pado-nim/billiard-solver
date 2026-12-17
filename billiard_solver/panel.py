@@ -28,7 +28,7 @@ class Panel:
     def __init__(self, app):
         self.app = app
         w = self.win = tk.Toplevel(app.root)
-        w.title("당구 솔버 2.3")
+        w.title("당구 솔버 2.4")
         w.configure(bg=BG)
         w.attributes("-topmost", True)
         w.protocol("WM_DELETE_WINDOW", app.quit)
@@ -72,7 +72,7 @@ class Panel:
 
         top = tk.Frame(body, bg=BG)
         top.pack(fill="x")
-        label(top, "당구 솔버 2.3", 15, bold=True).pack(side="left")
+        label(top, "당구 솔버 2.4", 15, bold=True).pack(side="left")
         self.phase_lbl = label(top, "대기", 10, fg=ACC, bold=True)
         self.phase_lbl.pack(side="right")
         label(body, "무스핀 기본 · 안내선 기준", 9, fg=GOLD, bold=True).pack(anchor="w")
@@ -97,6 +97,8 @@ class Panel:
         self.spin_btn = button(cf, "스핀: 켬", app.toggle_spin, size=11, width=1)
         self.spin_btn.grid(row=0, column=2, padx=(P(6), 0), sticky="nsew")
         cf.columnconfigure(2, weight=1, uniform="c")
+        self.draw_btn = button(cf, "끌어치기 모드: 끔  (F9)", app.toggle_draw, size=11)
+        self.draw_btn.grid(row=1, column=0, columnspan=3, pady=(P(6), 0), sticky="nsew")
 
         # 메인 버튼
         tk.Frame(body, bg=BG, height=P(14)).pack(fill="x")
@@ -193,7 +195,7 @@ class Panel:
         det_txt = self._det_text()
         top = a.last[1][a.selected % len(a.last[1])] if (a.last and a.last[1]) else None
         spin_key = (round(top.english[0], 3), round(top.english[1], 3), top.power, round(top.robust, 2)) if top else None
-        key = (phase, msg, mode, cue, a.show_all, det_txt, a.live, a.cfg.get("use_spin", True), spin_key)
+        key = (phase, msg, mode, cue, a.show_all, det_txt, a.live, a.cfg.get("use_spin", True), a.cfg.get("draw_mode", False), spin_key)
         if key == self._last:
             return
         self._last = key
@@ -224,6 +226,9 @@ class Panel:
         on = a.cfg.get("use_spin", True)
         self.spin_btn.configure(text="스핀: 켬" if on else "스핀: 끔", bg=GOLD if on else BG2,
                                 fg="#1b1b1b" if on else FG)
+        dm = a.cfg.get("draw_mode", False)
+        self.draw_btn.configure(text=f"끌어치기 모드: {'켬' if dm else '끔'}  (F9)", bg="#c084fc" if dm else BG2,
+                                fg="#1b1b1b" if dm else FG)
         self._draw_spin(top)
 
     def _draw_spin(self, shot):

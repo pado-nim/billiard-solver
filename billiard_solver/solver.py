@@ -79,7 +79,7 @@ def judge(trace, mode, targets, forbidden, need=None):
 class Solver:
     def __init__(self, params: Params = None, mode="4ball", cue_color="white",
                  angle_step=0.25, powers=(30, 40, 50, 60, 70, 80, 90, 100), finish_targets="reds",
-                 power_pick=0.65, use_spin=True):
+                 power_pick=0.65, use_spin=True, draw_mode=False):
         self.p = params or Params()
         self.finish_targets = finish_targets
         self.power_pick = power_pick      # 득점 힘 범위 중 어디를 추천할지 (0=최소, 0.5=가운데, 1=최대)
@@ -88,6 +88,7 @@ class Solver:
         self.angle_step = angle_step
         self.powers = powers
         self.use_spin = use_spin
+        self.draw_mode = draw_mode        # 끌어치기 모드: 모든 샷을 당점 맨 아래(6시 2팁)로
         self.english = (0.0, 0.0)         # simulate가 쓰는 현재 당점
 
     def setup(self, det):
@@ -197,6 +198,8 @@ class Solver:
                 q.cushion_offset = base.cushion_offset + rng.gauss(0, 0.07)
                 ks = math.exp(rng.gauss(0, 0.2))
                 q.top_k, q.side_k = base.top_k * ks, base.side_k * ks
+                q.draw_w0 = base.draw_w0 * math.exp(rng.gauss(0, 0.15))      # 끌림 세기
+                q.slide_g = base.slide_g * math.exp(rng.gauss(0, 0.3))       # 역회전 감소·휘는 길이 (힘 환산이 불확실)
                 self.p = q
                 if ex or ey:
                     self.english = clamp_tip((ex + rng.gauss(0, 0.08), ey + rng.gauss(0, 0.08)))
@@ -283,6 +286,8 @@ class Solver:
         s = self.setup(det)
         if s is None:
             return [], None
+        if self.draw_mode:
+            return self._solve_draw(s, top_n), s
         try:
             center = self._search(s, (0.0, 0.0), self.angle_step, self.powers)
             spin = []
@@ -306,6 +311,30 @@ class Solver:
                 if all(_angdiff(sh.angle, q.angle) > 3.0 for q in picked):
                     picked.append(sh)
         return picked, s
+
+
+DRAW = (0.0, -MAX_TIP)       # 끌어치기 모드 당점: 6시 2팁 (게임 초록 원 맨 아래)
+
+
+def _solve_draw_impl(self, s, top_n):
+    """끌어치기 모드: 모든 샷을 맨 아래 당점으로. 공 먼저 → 쿠션 먼저 순서."""
+    try:
+        shots = self._search(s, DRAW, self.angle_step, self.powers)
+    finally:
+        self.english = (0.0, 0.0)
+    tiers = [[x for x in shots if not x.first_cushion], [x for x in shots if x.first_cushion]]
+    tiers = [[x for x in t if x.robust >= self.MIN_ROBUST] for t in tiers]
+    picked = []
+    for tier in tiers:
+        for sh in sorted(tier, key=lambda x: -x.score):
+            if len(picked) >= top_n:
+                break
+            if all(_angdiff(sh.angle, q.angle) > 3.0 for q in picked):
+                picked.append(sh)
+    return picked
+
+
+Solver._solve_draw = _solve_draw_impl
 
 
 def _path_len(trace, k):

@@ -411,10 +411,12 @@ def _params_from_guide(guide):
 
 
 def _geo(sv, s, angle):
-    """거리 제한 없는 경로 (감속 0). 직선 물리라 모양은 힘과 상관없다."""
+    """거리 제한 없는 경로 (감속 0). 무스핀은 직선 물리라 모양이 힘과 상관없다.
+    끌어치기는 힘에 따라 끌리는 정도가 달라서 기준 힘(sv.geo_power, 기본 80%)으로 그린다."""
     q = Params.from_dict(sv.p.to_dict())
     q.decel = 1e-6
-    return trace_ball(s["pos"][s["cue"]], angle, q.v0(100), s["pos"], {s["cue"]}, s["box"], s["r"], s["L"], q,
+    pw = getattr(sv, "geo_power", 100) if sv.english[1] < 0 else 100
+    return trace_ball(s["pos"][s["cue"]], angle, q.v0(pw), s["pos"], {s["cue"]}, s["box"], s["r"], s["L"], q,
                       max_events=GEO_EVENTS, english=sv.english)
 
 
@@ -467,7 +469,15 @@ def analyze(det, aim, cfg, target=None):
     s = sv.setup(det)
     if s is None:
         return {"error": sv.fail_reason or "setup"}
-    sv.p, matched = _params_from_guide(aim.get("guide"))
+    draw = bool(cfg.get("draw_mode"))
+    if draw:
+        # 끌어치기: 게임 보조 원은 실측 끌어치기 모델과 같아서(영상 104장면) 모델로 그린다
+        from .solver import DRAW
+        matched = None
+        sv.english = DRAW
+        sv.geo_power = target.power if target is not None else 80
+    else:
+        sv.p, matched = _params_from_guide(aim.get("guide"))
     if target is not None:
         sv.english = tuple(target.english)
     mode = cfg["mode"]
@@ -475,7 +485,7 @@ def analyze(det, aim, cfg, target=None):
     angle = aim["angle"]
 
     # 1) 방향 기준 경로 (거리 무제한), 첫 충돌 뒤는 게임 안내선 방향
-    geo = _geo_with_guide(sv, s, angle, aim.get("guide"))
+    geo = _geo(sv, s, angle) if draw else _geo_with_guide(sv, s, angle, aim.get("guide"))
     cut, k = _cut_at_score(geo, s)
     scored = k is not None and judge(cut, mode, s["targets"], s["forbidden"], s["need"])[0]
     judged = cut if k is not None else geo
