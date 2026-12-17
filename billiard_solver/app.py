@@ -330,6 +330,13 @@ class App:
         self.msg = f"내 공: {name}. F2: 분석"
         self.redraw()
 
+    def cycle_thin(self):
+        """끌어치기(가는 선) 굵기: 1 → 2 → 3px"""
+        px = int(self.cfg.get("thin_px", 2)) % 3 + 1
+        self._set_cfg("thin_px", px)
+        self.msg = f"가는 선 굵기 {px}px" + ("" if self.cfg.get("draw_mode") or self.cfg.get("thin_lines") else " (끌어치기 모드에서 적용)")
+        self.redraw()
+
     def toggle_draw(self):
         on = not self.cfg.get("draw_mode", False)
         self._set_cfg("draw_mode", on)
@@ -398,7 +405,8 @@ class App:
                     self.results.put(("solved", (None, [], None, None)))
                     return
                 sv = config.make_solver(cfg)
-                shots, setup = sv.solve(det, cfg["top_n"])
+                n = cfg.get("draw_top_n", 8) if cfg.get("draw_mode") else cfg["top_n"]   # 끌어치기: 유턴 경로 전부 (커맨더 센터)
+                shots, setup = sv.solve(det, n)
                 self.results.put(("solved", (det, shots, setup, getattr(sv, "fail_reason", None))))
             except Exception as e:
                 self.results.put(("error", f"분석 오류: {e}. F2로 다시"))
@@ -443,15 +451,16 @@ class App:
             if len(pts) < 2:
                 return
             flat = [v for xy in pts for v in xy]
-            if w == 0:                                   # 가는 선 모드: 정확히 1px
-                c.create_line(*flat, fill=col, width=1, dash=(6, 4) if dashed else None)
+            if w == 0:                                   # 가는 선 모드: 화면 배율과 상관없이 thin_px 픽셀
+                tw = int(self.cfg.get("thin_px", 2))
+                c.create_line(*flat, fill=col, width=tw, dash=(6, 4) if dashed else None)
                 return
             w = max(1, int(w * self.scale))
             c.create_line(*flat, fill="#000000", width=w + 2, dash=(8, 6) if dashed else None)
             c.create_line(*flat, fill=col, width=w, dash=(8, 6) if dashed else None)
         elif p[0] == "circle":
             _, (x, y), r, col, w = p
-            c.create_oval(x - r, y - r, x + r, y + r, outline=col, width=1 if w == 0 else max(1, int(w * self.scale)))
+            c.create_oval(x - r, y - r, x + r, y + r, outline=col, width=int(self.cfg.get("thin_px", 2)) if w == 0 else max(1, int(w * self.scale)))
         elif p[0] == "dot":
             _, (x, y), r, col = p
             c.create_oval(x - r, y - r, x + r, y + r, fill=col, outline="")

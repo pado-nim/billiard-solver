@@ -8,7 +8,7 @@ primitive:
 """
 import math
 
-COLORS = ["#39ff14", "#ffb000", "#00e5ff"]   # 1순위, 2순위, 3순위
+COLORS = ["#39ff14", "#ffb000", "#00e5ff", "#ff6bd6", "#b388ff", "#fff35c", "#ff7a5c", "#7cffcb"]   # 1순위부터
 KOR_MODE = {"4ball": "4구", "4ball_finish": "4구 마무리(3쿠션)", "3cushion": "3구(3쿠션)"}
 
 
@@ -82,11 +82,19 @@ def build(det, shots, setup, mode, cue_color, show_all=True, selected=0, scale=1
         first = next((e for e in sh.trace.events if e.kind == "ball"), None)
         if first is not None:
             prims.append(("circle", (first.x, first.y), r, col, 2))
+            if len(shots) > 3:                     # 후보가 많으면 고스트볼 옆에 번호
+                prims.append(("text", (first.x + r + 4 * k, first.y - r - 6 * k), f"#{rank + 1}", col, 13 * k))
         for idx, opts in sh.trace.object_paths.items():
             prims.append(("line", opts, col, 1, True))
 
-    lines = [head]
-    for rank, sh in enumerate(shots):
+    draw_all = len(shots) > 3 and all(tuple(x.english) == tuple(shots[0].english) for x in shots) and shots[0].english[1] <= -0.6
+    if draw_all:                                   # 끌어치기 커맨더 센터: 줄을 짧게
+        lines = [head + "  유턴 끌어치기 · 6시 2팁 · 힘 100%"]
+        for rank, sh in enumerate(shots):
+            lines.append(f"#{rank + 1}  {sh.angle:6.2f}°  쿠션 {sh.cushions}  안정성 {sh.robust:.0%}")
+    else:
+        lines = [head]
+    for rank, sh in (enumerate(shots) if not draw_all else []):
         first = "  (쿠션 먼저: 최후 수단)" if getattr(sh, "first_cushion", False) else ""
         if tuple(sh.english) != (0.0, 0.0):
             first += "  (유턴 끌어치기 · 힘 100%)" if sh.english[0] == 0 and sh.english[1] <= -0.6 else "  (스핀 세기는 추정)"
@@ -110,17 +118,17 @@ def build(det, shots, setup, mode, cue_color, show_all=True, selected=0, scale=1
 
 
 def thin(prims, r):
-    """가는 선 모드 (끌어치기처럼 미세 조준용): 경로·링은 1px로, 고스트볼 링엔 중심점을 찍는다."""
+    """가는 선 모드 (끌어치기처럼 미세 조준용): 경로·링을 settings의 thin_px 굵기로, 고스트볼 링엔 중심점을 찍는다."""
     out = []
     for p in prims:
         if p[0] == "line":
             _, pts, col, w, dashed = p
-            out.append(("line", pts, col, 0, dashed))     # 0 = 머리카락 굵기 (화면 배율과 상관없이 1px, 검은 테두리 없음)
+            out.append(("line", pts, col, 0, dashed))     # 0 = 가는 선 (화면 배율과 상관없이 thin_px, 검은 테두리 없음)
         elif p[0] == "circle":
             _, c, rr, col, w = p[:5]
             out.append(("circle", c, rr, col, 0))
             if abs(rr - r) < 1.5:                    # 고스트볼(공 크기 원) → 중심점
-                out.append(("dot", c, 2.0, col))
+                out.append(("dot", c, 3.0, col))
         else:
             out.append(p)
     return out

@@ -344,7 +344,7 @@ def _solve_draw_impl(self, s, top_n):
         for sh in sorted(tier, key=lambda x: -x.score):
             if len(picked) >= top_n:
                 break
-            if all(_angdiff(sh.angle, q.angle) > 3.0 for q in picked):
+            if all(_angdiff(sh.angle, q.angle) > 1.5 for q in picked):
                 picked.append(sh)
     return picked
 
