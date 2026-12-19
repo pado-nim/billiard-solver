@@ -122,10 +122,7 @@ def test_f5_block_and_stop_label_inside_and_clear():
     prims = render.build_preview(det, pv, "white", scale=1.67)
     x0, y0, x1, y1 = det.table.inner
     stop = [p for p in prims if p[0] == "text" and p[2] == render.STOP_LABEL]
-    assert len(stop) == 1
-    rx0, ry0, rx1, ry1 = _text_rects(stop)[0]
-    assert x0 <= rx0 and rx1 <= x1 and y0 <= ry0 and ry1 <= y1
-    assert not _hits_ball((rx0, ry0, rx1, ry1), det)
+    assert len(stop) == 0                           # 2.6.2: 멈춤 위치 표시는 뺐다 (실제와 안 맞음)
     for rect in _text_rects([p for p in prims if p[0] == "text"]):
         assert rect[1] >= 0
         if rect[1] >= y0:                           # 테이블 안에 들어온 글귀는 공을 가리면 안 됨

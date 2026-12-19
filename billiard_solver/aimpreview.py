@@ -702,20 +702,20 @@ def analyze(det, aim, cfg, target=None):
     names = ball_names(det)
     angle = aim["angle"]
 
-    # 1) 힘 100% 실제 경로
-    # 2.6.1: 끌어치기(아래 당점)는 감속 없는 경로로 판정·그리기 (2.5와 같게).
-    # 실전 끌어치기 7샷: 곡선은 실제와 겹치는데, 감속을 넣으면 유턴 뒤 이동거리를 크게 짧게 봐서
-    # (예: 실제 1.2L인데 0.34L에서 멈춤) 2적구까지 못 간다고 잘못 판정했다.
+    # 1) 경로: 방향 기준 (거리 제한 없음) — 2.5와 같은 판정
+    # 2.6.2: 2.6.0의 "힘 100%로 멈출 때까지" 경로와 "멈춤(대략)" 표시는 뺐다. 이동거리(감속) 값이 실측으로 확인이 안 돼서
+    # 실제로는 더 굴러가는데 멈춘다고 그리거나, 들어가는 샷을 "거리 모자람"으로 판정했다.
+    # 끌어치기(아래 당점)도 같은 이유로 거리 제한 없이 (실전 끌어치기 7샷에서 곡선은 실제와 겹침).
     draw_like = draw or sv.english[1] <= -0.3
-    real = _geo(sv, s, angle) if draw_like else _path100(sv, s, angle, aim.get("guide"))
-    if draw_like:
-        cut0, k0 = _cut_at_score(real, s)
+    real = _geo(sv, s, angle) if draw_like else _geo_with_guide(sv, s, angle, aim.get("guide"))
+    cut0, k0 = _cut_at_score(real, s)
+    if real.events:
         if k0 is not None:                            # 득점 뒤 쓸데없는 지그재그는 빼고 다음 한 구간까지만
-            e = real.events[min(k0 + 1, len(real.events) - 1)]
-            real = Trace(points=real.points[:e.idx + 1], events=real.events[:k0 + 2], object_paths=real.object_paths)
-        else:
-            real = Trace(points=real.points[:real.events[min(3, len(real.events) - 1)].idx + 1] if real.events else real.points,
-                         events=real.events[:4], object_paths=real.object_paths)
+            last = min(k0 + 1, len(real.events) - 1)
+        else:                                         # 득점 아니면 앞쪽 몇 개만 (쿠션 8개 지그재그 안 그림)
+            last = min(5 if mode in ("4ball_finish", "3cushion") else 3, len(real.events) - 1)
+        e = real.events[last]
+        real = Trace(points=real.points[:e.idx + 1], events=real.events[:last + 1], object_paths=real.object_paths)
     cut, k = _cut_at_score(real, s)
     scored = k is not None and judge(cut, mode, s["targets"], s["forbidden"], s["need"])[0]
     # 2.6 리뷰: 판정 글귀(describe)와 순서(_sequence)가 같은 경로·같은 구간을 보게 한다.
@@ -734,14 +734,8 @@ def analyze(det, aim, cfg, target=None):
         _, why = describe(judged, s, mode, names, info)
         if info.get("miss") is not None and info["miss"] < CLOSE:
             close = info["miss"]
-        # 방향은 득점인데 거리만 모자라는 경우 (감속 없는 경로로 확인)
-        geo = _geo(sv, s, angle)
-        gc, gk = _cut_at_score(geo, s)
-        if gk is not None and judge(gc, mode, s["targets"], s["forbidden"], s["need"])[0]:
-            why = "방향은 득점인데 100%로도 거리가 모자랄 수 있어요 (예상)"
-            dir_ok = True
-            close = None
-    stop = real.points[-1] if (real.points and not draw_like) else None   # 끌어치기는 멈춤 위치 표시 안 함
+        # 2.6.2: 거리(멈춤) 판정은 안 한다 → "거리가 모자랄 수 있어요" 글귀도 없음
+    stop = None                    # 2.6.2: 멈춤 위치는 표시 안 함 (이동거리 예측이 실제와 안 맞음)
 
     # 2) 득점 경로가 아니면 조준을 조금 돌려서 되는 가장 가까운 각도 (100% 기준)
     fix = None
@@ -750,7 +744,7 @@ def analyze(det, aim, cfg, target=None):
         for kk in range(1, steps + 1):
             for sign in (1, -1):
                 a = (angle + sign * kk * FIX_STEP) % 360
-                tr = _geo(sv, s, a) if draw_like else sv.simulate(s, a, 100)
+                tr = _geo(sv, s, a)
                 c2, k2 = _cut_at_score(tr, s)
                 if k2 is not None and judge(c2, mode, s["targets"], s["forbidden"], s["need"])[0]:
                     fix = {"delta": sign * kk * FIX_STEP, "angle": a, "trace": c2, "power": 100}
