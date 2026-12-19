@@ -282,6 +282,12 @@ def trace_ball(start, angle_deg, speed, balls, skip, box, r, table_len, p: Param
             dn = min(1.0, -top / (2 / 3)) if top < 0 else 0.0              # 아래 당점 정도 0~1
             draw_on = dn > 0 and p.draw_w0 > 0
             w_c = 0.0
+            if draw_on and vc > 1e-9 and v_start > vc:
+                # 2.6.1: 끌어치기 곡선은 첫 공까지 감속 없이(친 속도 그대로) 맞았다고 보고 계산한다.
+                # 유턴 곡선 값(1.06·5.5)이 이 조건에서 맞춘 값이고, 실전 영상 끌어치기 7샷에서도 이쪽이 실제 궤적과 더 맞았다
+                # (2.6.0은 감속된 속도로 휘게 해서 곡선이 작아짐 → 끌어치기가 덜 맞았음).
+                k_ = v_start / vc
+                vx, vy, vn, vc = vx * k_, vy * k_, vn * k_, v_start
             if draw_on:
                 w_max = p.draw_w0 * dn
                 lam0 = v_start * v_start / max(p.slide_g, 1e-6)          # 길이 (L)

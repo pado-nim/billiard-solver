@@ -703,7 +703,19 @@ def analyze(det, aim, cfg, target=None):
     angle = aim["angle"]
 
     # 1) 힘 100% 실제 경로
-    real = _path100(sv, s, angle, aim.get("guide"))
+    # 2.6.1: 끌어치기(아래 당점)는 감속 없는 경로로 판정·그리기 (2.5와 같게).
+    # 실전 끌어치기 7샷: 곡선은 실제와 겹치는데, 감속을 넣으면 유턴 뒤 이동거리를 크게 짧게 봐서
+    # (예: 실제 1.2L인데 0.34L에서 멈춤) 2적구까지 못 간다고 잘못 판정했다.
+    draw_like = draw or sv.english[1] <= -0.3
+    real = _geo(sv, s, angle) if draw_like else _path100(sv, s, angle, aim.get("guide"))
+    if draw_like:
+        cut0, k0 = _cut_at_score(real, s)
+        if k0 is not None:                            # 득점 뒤 쓸데없는 지그재그는 빼고 다음 한 구간까지만
+            e = real.events[min(k0 + 1, len(real.events) - 1)]
+            real = Trace(points=real.points[:e.idx + 1], events=real.events[:k0 + 2], object_paths=real.object_paths)
+        else:
+            real = Trace(points=real.points[:real.events[min(3, len(real.events) - 1)].idx + 1] if real.events else real.points,
+                         events=real.events[:4], object_paths=real.object_paths)
     cut, k = _cut_at_score(real, s)
     scored = k is not None and judge(cut, mode, s["targets"], s["forbidden"], s["need"])[0]
     # 2.6 리뷰: 판정 글귀(describe)와 순서(_sequence)가 같은 경로·같은 구간을 보게 한다.
@@ -729,7 +741,7 @@ def analyze(det, aim, cfg, target=None):
             why = "방향은 득점인데 100%로도 거리가 모자랄 수 있어요 (예상)"
             dir_ok = True
             close = None
-    stop = real.points[-1] if real.points else None
+    stop = real.points[-1] if (real.points and not draw_like) else None   # 끌어치기는 멈춤 위치 표시 안 함
 
     # 2) 득점 경로가 아니면 조준을 조금 돌려서 되는 가장 가까운 각도 (100% 기준)
     fix = None
@@ -738,7 +750,7 @@ def analyze(det, aim, cfg, target=None):
         for kk in range(1, steps + 1):
             for sign in (1, -1):
                 a = (angle + sign * kk * FIX_STEP) % 360
-                tr = sv.simulate(s, a, 100)
+                tr = _geo(sv, s, a) if draw_like else sv.simulate(s, a, 100)
                 c2, k2 = _cut_at_score(tr, s)
                 if k2 is not None and judge(c2, mode, s["targets"], s["forbidden"], s["need"])[0]:
                     fix = {"delta": sign * kk * FIX_STEP, "angle": a, "trace": c2, "power": 100}
