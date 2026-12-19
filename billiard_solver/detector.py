@@ -31,6 +31,7 @@ class Detection:
     table: Table
     balls: list = field(default_factory=list)
     radius: float = 0.0
+    fixed: list = field(default_factory=list)
 
     def get(self, color):
         return [b for b in self.balls if b["color"] == color]
@@ -266,6 +267,10 @@ def find_balls(img, table, r_known=None):
     # 열림 연산으로 안 지워지고 공에 들러붙는다. (공 안의 검은 마크 테두리는 아래 구멍 메우기로 다시 채워진다)
     dark = cv2.inRange(roi, (0, 0, 0), (179, 255, 70))
     obj = cv2.bitwise_not(cv2.bitwise_or(cloth, dark))
+    # 0) 수구 중심에서 나가는 조준선의 검은 테두리가 공을 가로질러 공이 두 조각으로 갈라진다.
+    #    얇은 틈(공 반지름의 1/4 이하)만 닫기 연산으로 잇는다. 선 자체는 아래 열림 연산이 지운다.
+    kc = max(5, int(r_expect * 0.25)) | 1
+    obj = cv2.morphologyEx(obj, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kc, kc)))
 
     # 1) 공 안의 마크(천과 같은 파란색) 구멍부터 메운다. 안 메우면 마크가 테두리 근처에 있을 때
     #    아래 열림 연산이 얇게 남은 빨간 띠를 지워서 공이 초승달로 쪼개진다.
@@ -333,3 +338,173 @@ def detect(img):
         if len(balls2) >= len(balls):
             balls = balls2
     return Detection(table=table, balls=balls, radius=radius)
+
+
+# ---------------------------------------------------------------------------
+# 2.6: 공 개수 보정 (가짜 공 거르기 + 가려진 공 되찾기)
+# ---------------------------------------------------------------------------
+EXPECTED = {
+    "4ball": {"white": 1, "yellow": 1, "red": 2},
+    "4ball_finish": {"white": 1, "yellow": 1, "red": 2},
+    "3cushion": {"white": 1, "yellow": 1, "red": 1},
+}
+
+
+def _color_masks(hsv):
+    h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    colored = (s > 90) & (v > 70)
+    return {
+        "red": colored & ((h <= 8) | (h >= 168)),
+        "yellow": colored & (h >= 16) & (h <= 40),
+        "white": (s < 75) & (v > 125),
+        "cloth": (h >= 90) & (h <= 120) & (s > 100) & (v > 60),
+    }
+
+
+def _disk_score(mask, r):
+    """각 픽셀을 중심으로 한 공 크기 원(0.85r) 안에서 mask가 차지하는 비율."""
+    R = max(2, int(round(r * 0.85)))
+    k = np.zeros((2 * R + 1, 2 * R + 1), np.float32)
+    cv2.circle(k, (R, R), R, 1.0, -1)
+    k /= k.sum()
+    return cv2.filter2D(mask.astype(np.float32), -1, k, borderType=cv2.BORDER_CONSTANT)
+
+
+def _annulus_cloth(cloth, cx, cy, r):
+    """(1.15r~1.45r) 고리 안에서 천 비율. 테이블 밖(쿠션 쪽)은 천으로 친다."""
+    R2 = int(np.ceil(1.45 * r))
+    yy, xx = np.mgrid[-R2:R2 + 1, -R2:R2 + 1]
+    d2 = xx * xx + yy * yy
+    ann = (d2 >= (1.15 * r) ** 2) & (d2 <= (1.45 * r) ** 2)
+    H, W = cloth.shape
+    py, px = yy[ann] + cy, xx[ann] + cx
+    inside = (py >= 0) & (py < H) & (px >= 0) & (px < W)
+    vals = np.ones(len(py), bool)
+    vals[inside] = cloth[py[inside], px[inside]]
+    return float(vals.mean())
+
+
+def ball_quality(img, det):
+    """공마다 품질 점수(0~1)를 매긴다: 그 색 픽셀이 공 크기 원을 얼마나 채우는지.
+    고스트볼 링(속이 빈 원), 조준선, 큐대 끝 빨간 팁, 이펙트 조각은 낮게 나온다."""
+    x0, y0, x1, y1 = det.table.inner
+    hsv = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    m = _color_masks(hsv)
+    r = det.radius
+    R = max(2, int(round(r * 0.85)))
+    Rc = max(2, int(round(r * 0.45)))
+    for b in det.balls:
+        cx, cy = int(round(b["x"])) - x0, int(round(b["y"])) - y0
+        def frac(mask, rad):
+            sub = np.zeros((2 * rad + 1, 2 * rad + 1), np.uint8)
+            cv2.circle(sub, (rad, rad), rad, 1, -1)
+            ya, yb, xa, xb = cy - rad, cy + rad + 1, cx - rad, cx + rad + 1
+            H, W = mask.shape
+            if ya < 0 or xa < 0 or yb > H or xb > W:
+                ya2, yb2, xa2, xb2 = max(0, ya), min(H, yb), max(0, xa), min(W, xb)
+                if ya2 >= yb2 or xa2 >= xb2:
+                    return 0.0
+                win = mask[ya2:yb2, xa2:xb2]
+                d = sub[ya2 - ya:ya2 - ya + win.shape[0], xa2 - xa:xa2 - xa + win.shape[1]] > 0
+            else:
+                win = mask[ya:yb, xa:xb]
+                d = sub > 0
+            return float(np.count_nonzero(win[d])) / max(1, int(np.count_nonzero(d)))
+        own = frac(m[b["color"]], R)
+        core_cloth = frac(m["cloth"], Rc)
+        # 진짜 공은 둘레 바로 바깥이 천(또는 그림자·쿠션)이다. 캐릭터 아바타의 흰 장식처럼
+        # 다른 물체 한가운데 있는 '공 비슷한 것'은 둘레가 천이 아니다.
+        ring = _annulus_cloth(m["cloth"], cx, cy, r)
+        q = own * (1.0 - core_cloth) * min(1.0, ring / 0.55)
+        b["q"] = round(q, 3)
+    return det
+
+
+def fix_counts(img, det, mode="4ball", memory=None):
+    """모드에 맞는 공 개수(4구: 흰1·노1·빨2, 3구: 흰1·노1·빨1)로 맞춘다.
+
+    1) 색마다 개수가 넘치면 품질 점수 낮은 것(링·큐대 팁·이펙트)부터 버린다.
+    2) 모자라면 그 색 픽셀로 '공 크기 원 채움' 지도를 만들어 가장 꽉 찬 곳을 공으로 되살린다
+       (큐대·조준선이 공 위를 지나가 공이 조각났을 때).
+    3) 그래도 모자라면 memory(직전에 4개가 다 보였던 검출)에서 그 색 공 자리를 가져온다.
+       조준 중에는 공이 안 움직이므로, 지금 화면 그 자리에 그 색이 조금이라도 보이면 믿는다.
+    반환: 고친 det (det.fixed 에 무엇을 고쳤는지 기록)
+    """
+    exp = EXPECTED.get(mode)
+    if det is None or exp is None:
+        return det
+    ball_quality(img, det)
+    fixed = []
+    r = det.radius
+    keep = []
+    for col, n in exp.items():
+        cand = sorted([b for b in det.balls if b["color"] == col], key=lambda b: -b["q"])
+        # 진짜 공은 점수가 높다. 넘치는 것 + 확실히 가짜(0.25 미만)인 것은 버린다
+        good = [b for b in cand if b["q"] >= 0.25] or cand[:1]
+        if len(cand) > len(good[:n]):
+            fixed.append(f"{col}-{len(cand) - len(good[:n])}")
+        keep += good[:n]
+    det.balls = keep
+
+    missing = {c: n - sum(1 for b in keep if b["color"] == c) for c, n in exp.items()}
+    if any(v > 0 for v in missing.values()):
+        x0, y0, x1, y1 = det.table.inner
+        hsv = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+        masks = _color_masks(hsv)
+        for col, k in missing.items():
+            if k <= 0:
+                continue
+            sc = _disk_score(masks[col], r)
+            # 공 중심은 쿠션 안쪽 r 이상
+            ri = max(1, int(r))                     # (r=0이면 sc[-0:]가 전체를 지워 버려서 최소 1)
+            sc[:ri, :] = 0; sc[-ri:, :] = 0; sc[:, :ri] = 0; sc[:, -ri:] = 0
+            for b in det.balls:                         # 이미 있는 공 자리는 빼고
+                cv2.circle(sc, (int(b["x"] - x0), int(b["y"] - y0)), int(1.9 * r), 0, -1)
+            for _ in range(k):
+                _, mx, _, (px, py) = cv2.minMaxLoc(sc)
+                if mx < 0.38:
+                    break
+                nb = {"color": col, "x": float(px + x0), "y": float(py + y0), "r": float(r), "q": round(mx, 3)}
+                det.balls.append(nb)
+                fixed.append(f"{col}+")
+                cv2.circle(sc, (px, py), int(1.9 * r), 0, -1)
+        if memory is not None and _same_scene(det, memory, r):
+            mem_sc = {}
+            for col, n in exp.items():
+                have = [b for b in det.balls if b["color"] == col]
+                if len(have) >= n:
+                    continue
+                for mb in memory.balls:
+                    if mb["color"] != col or len(have) >= n:
+                        continue
+                    if any(np.hypot(mb["x"] - b["x"], mb["y"] - b["y"]) < 1.9 * r for b in det.balls):
+                        continue
+                    if col not in mem_sc:
+                        mem_sc[col] = _disk_score(masks[col], r)
+                    sc_here = mem_sc[col][int(mb["y"] - y0), int(mb["x"] - x0)] \
+                        if y0 <= mb["y"] < y1 and x0 <= mb["x"] < x1 else 0.0
+                    if sc_here >= 0.12:
+                        nb = dict(mb, q=round(float(sc_here), 3))
+                        det.balls.append(nb)
+                        have.append(nb)
+                        fixed.append(f"{col}@mem")
+    det.fixed = fixed
+    return det
+
+
+def _same_scene(det, memory, r):
+    """2.6 리뷰: 기억(직전 정상 검출)을 쓰려면 지금 보이는 공이 전부 기억 속 같은 색 공 자리에 그대로 있어야 한다.
+    기억은 최대 10분 유지돼서, 그 사이 샷을 쳐서 공이 움직였으면 옛 자리를 복원하면 안 된다.
+    (흰 조준선·고스트볼 링이 옛 흰 공 자리를 지나가면 '흰색이 조금 보임' 조건만으론 가짜 흰 공이 생김)"""
+    if memory is None or not det.balls or abs(memory.radius - r) > 0.25 * max(r, 1.0):
+        return False
+    tol = 0.8 * r                          # 가려져서 색 지도로 되찾은 공은 중심이 조금 어긋날 수 있음
+    return all(any(mb["color"] == b["color"] and np.hypot(mb["x"] - b["x"], mb["y"] - b["y"]) < tol
+                   for mb in memory.balls) for b in det.balls)
+
+
+def complete(det, mode="4ball"):
+    exp = EXPECTED.get(mode)
+    if det is None or exp is None:
+        return False
+    return all(sum(1 for b in det.balls if b["color"] == c) == n for c, n in exp.items())

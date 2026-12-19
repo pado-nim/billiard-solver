@@ -145,12 +145,13 @@ def test_target_ring_helper():
     assert pv2["target"]["ghost"] is not None
 
 
-def test_geometric_path_is_not_distance_limited():
-    """경로는 힘(거리)과 상관없이 이벤트 여러 개까지 이어져야 한다."""
+def test_path_is_power_100_until_stop():
+    """2.6: 항상 힘 100% → F5 경로는 100%로 쳤을 때 멈추는 곳까지 (예전처럼 거리 무제한 지그재그가 아님)."""
     img, det, sv, s, shots = _setup(0, "4ball")
     _draw_aim(img, det, shots[0].angle, sv, s)
     det2 = detect(img)
     aim = aimpreview.read_aim(img, det2, "white")
     pv = aimpreview.analyze(det2, aim, dict(config.DEFAULT, mode="4ball"))
-    assert len(pv["geo"].events) == aimpreview.GEO_EVENTS
-    assert all(len(pv["geo"].points) >= 2 for _ in [0])
+    assert len(pv["marks"]) == 1 and pv["marks"][0][0] == 100
+    assert pv["marks"][0][1] == pv["geo"].points[-1]
+    assert len(pv["geo"].points) >= 2

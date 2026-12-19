@@ -41,6 +41,9 @@ CAL = {
                   src="위 1.8팁 밀어치기도 공 맞은 뒤 수구가 접선(정중앙과 같음)으로 감 (2026-11-20 영상 135.8초)"),
     "side_k": dict(value=0.22, status="미확정", src="방향만 확인 (오른쪽 당점 → 오른쪽으로 튐)"),
     "side_decay": dict(value=0.60, status="미확정", src="자료 없음"),
+    "run_k": dict(value=0.0, status="미확정", src="2.6 실전 영상으로 검증할 값"),
+    "roll_w": dict(value=0.0, status="미확정", src="2.6에서 실전 영상으로 맞출 값"),
+    "ball_rk": dict(value=1.0, status="맞춤", src="그려진 공 크기 그대로"),
     "max_tip": dict(value=2 / 3, status="가정", src="게임 당점 화면의 초록 점선 원 = 2팁"),
 }
 
