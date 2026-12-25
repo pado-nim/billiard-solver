@@ -55,147 +55,20 @@ def _ring_score(mask, c, rr):
 
 def read_aim(img, det, cue_color):
     """수구에서 나가는 흰 선 후보(히스토그램 봉우리 상위 2개) 중 끝에 고스트볼 링이 있는 쪽을 조준선으로 고른다.
-    (큐대·아바타가 선처럼 보이면 반대 방향을 조준으로 잘못 읽을 수 있어서. 실제 영상 13샷 중 2번 그랬음)
-
-    2.6: 실전 영상 25샷 중 3번(큐대 불꽃 이펙트가 흰 선처럼 보임)을 거꾸로 읽었다.
-    → 큐대 방향을 따로 찾아서, 큐대 쪽으로 뻗은 선은 조준선 후보에서 뺀다 (조준선은 항상 큐대 반대편)."""
+    (큐대·아바타가 선처럼 보이면 반대 방향을 조준으로 잘못 읽을 수 있어서. 실제 영상 13샷 중 2번 그랬음)"""
     cue = next((b for b in det.balls if b["color"] == cue_color), None)
     if cue is None:
         return None
-    peaks0 = _direction_peaks(img, det, cue)
-    try:
-        stick = _stick_dir(img, det, cue)
-    except Exception:
-        stick = None
-    best = _pick_aim(img, det, cue_color, peaks0, stick)
-    if best is None and stick is not None:
-        # 2.6 리뷰: 큐대 방향을 잘못 읽으면(쿠션·검은 배경·조준선 테두리) 진짜 조준선이 후보에서 빠져
-        # 조준선을 아예 못 읽게 된다 → 큐대 필터 없이 2.5 방식으로 한 번 더
-        best = _pick_aim(img, det, cue_color, peaks0, None)
-    if best is None:
-        return None
-    out = best[1]
-    try:
-        out["tip"] = read_tip(img, det)
-    except Exception:
-        out["tip"] = None
-    return out
-
-
-def _pick_aim(img, det, cue_color, peaks, stick):
-    if stick is not None:
-        front = (stick + math.pi) % (2 * math.pi)
-        # 큐대 쪽(±25°) 후보는 빼고, 큐대 반대 방향을 후보에 넣는다
-        peaks = [a for a in peaks if _adiff(a, stick) > math.radians(25)]
-        if not any(_adiff(a, front) < math.radians(12) for a in peaks):
-            peaks.append(front)
+    peaks = _direction_peaks(img, det, cue)
     best = None
     for a0 in peaks:
         got = _read_aim_one(img, det, cue_color, a0)
         if got is None:
             continue
-        if stick is not None and _adiff(math.radians(got["angle"]), stick) < math.radians(25):
-            continue
         key = (got["ring"] is not None, got.get("ring_score", 0.0))
         if best is None or key > best[0]:
             best = (key, got)
-    return best
-
-
-# 게임 당점 아이콘(화면 오른쪽 아래 큰 공 그림, 빨간 고리 = 당점)에서 읽은 비율 → 솔버 당점 단위.
-# 아이콘에서 맨 아래 당점의 고리 위치가 공 반지름의 0.55배 = 솔버의 맨 아래(2팁, 2/3).
-TIP_ICON_SCALE = (2 / 3) / 0.55
-TIP_DEADZONE = 0.06
-
-
-def read_tip(img, det=None):
-    """게임 화면 오른쪽 아래 당점 아이콘을 읽어 (좌우, 상하) 당점을 돌려준다 (+오른쪽, +위, 1/3 = 1팁).
-    아이콘이 안 보이면 None. 2026-12-19 실전 영상 25샷: 조준 중엔 항상 보이고, 치고 나면 사라진다.
-    det가 있으면 테이블 오른쪽 아래 옆(아이콘 자리)만 본다 (게임 창이 화면 일부여도 되게)."""
-    H, W = img.shape[:2]
-    if det is not None:
-        ox0, oy0, ox1, oy1 = det.table.outer
-        tw, th = ox1 - ox0, oy1 - oy0
-        xa, xb = int(ox1), int(min(W, ox1 + 0.2 * tw))
-        ya, yb = int(oy0 + 0.45 * th), int(min(H, oy1 + 0.15 * th))
-        if xb - xa < 40 or yb - ya < 40:
-            return None
-        roi = img[ya:yb, xa:xb]
-        H = th / 0.79                                 # 아이콘 크기 기준 (영상: 테이블 바깥 높이 ≈ 화면 높이의 0.79)
-    else:
-        roi = img[int(H * 0.62):H, int(W * 0.84):W]
-    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    h, sat, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    ball = ((sat < 60) & (v > 170)) | ((h >= 18) & (h <= 35) & (sat > 120) & (v > 150))
-    red = ((h <= 8) | (h >= 170)) & (sat > 120) & (v > 100)
-    full = cv2.morphologyEx((ball | red).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
-    n, lab, st, _ = cv2.connectedComponentsWithStats(full)
-    if n < 2:
-        return None
-    i = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
-    area = st[i, cv2.CC_STAT_AREA]
-    if area < (H * 0.04) ** 2:                      # 아이콘은 화면 높이의 약 16% 지름
-        return None
-    cs, _ = cv2.findContours((lab == i).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    c = max(cs, key=cv2.contourArea)
-    (cx, cy), R = cv2.minEnclosingCircle(c)
-    if cv2.contourArea(c) < 0.7 * math.pi * R * R:  # 동그라미가 아니면 아이콘이 아니다
-        return None
-    rm = (red & (lab == i)).astype(np.uint8)
-    n2, _, s2, _ = cv2.connectedComponentsWithStats(rm)
-    best = None
-    for k in range(1, n2):
-        x, y, w, hh, a = s2[k]
-        if a < 40 or w < R * 0.15:
-            continue
-        if 0.6 < w / max(hh, 1) < 1.6 and a / (w * hh) < 0.6:    # 고리(속이 빈 원). 위쪽 삼각형 표시는 꽉 차 있다
-            if best is None or a > best[0]:
-                best = (a, x + w / 2, y + hh / 2)
-    if best is None:
-        return None
-    tx = (best[1] - cx) / R * TIP_ICON_SCALE
-    ty = -(best[2] - cy) / R * TIP_ICON_SCALE
-    tx = 0.0 if abs(tx) < TIP_DEADZONE else tx
-    ty = 0.0 if abs(ty) < TIP_DEADZONE else ty
-    from .solver import clamp_tip
-    return clamp_tip((tx, ty))
-
-
-def _adiff(a, b):
-    return abs((a - b + math.pi) % (2 * math.pi) - math.pi)
-
-
-def _stick_dir(img, det, cue):
-    """수구 뒤의 큐대 방향(라디안). 큐대는 검은 막대이고, 세게 당기면 주황 불꽃 이펙트가 붙는다.
-    수구 둘레(1.3r~7r)의 검정·주황 픽셀 방향 히스토그램 봉우리. 뚜렷하지 않으면 None."""
-    r = det.radius
-    cx, cy = cue["x"], cue["y"]
-    R = int(7 * r)
-    H, W = img.shape[:2]
-    x0, y0 = max(0, int(cx) - R), max(0, int(cy) - R)
-    x1, y1 = min(W, int(cx) + R + 1), min(H, int(cy) + R + 1)
-    sub = img[y0:y1, x0:x1]
-    hsv = cv2.cvtColor(sub, cv2.COLOR_BGR2HSV)
-    h, sat, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-    m = (v < 50) | ((h >= 5) & (h <= 30) & (sat > 140) & (v > 150))
-    # 테이블(바깥 쿠션 포함) 안만 본다 — 테이블 밖 배경은 원래 어둡다
-    ox0, oy0, ox1, oy1 = det.table.outer
-    yy, xx = np.mgrid[y0:y1, x0:x1]
-    m &= (xx >= ox0) & (xx <= ox1) & (yy >= oy0) & (yy <= oy1)
-    dx, dy = xx - cx, yy - cy
-    dist = np.hypot(dx, dy)
-    m &= (dist > 1.3 * r) & (dist < 7 * r)
-    if m.sum() < 0.6 * r * r:
-        return None
-    ang = np.degrees(np.arctan2(dy[m], dx[m])) % 360
-    hist, edges = np.histogram(ang, bins=120, range=(0, 360))
-    sm = np.convolve(np.r_[hist[-1:], hist, hist[:1]], np.ones(3), "valid")
-    i = int(np.argmax(sm))
-    if sm[i] < 0.5 * r * r or sm[i] < 0.35 * m.sum():
-        return None
-    sel = np.abs((ang - (edges[i] + 1.5) + 180) % 360 - 180) < 6
-    a = math.atan2(np.sin(np.radians(ang[sel])).mean(), np.cos(np.radians(ang[sel])).mean())
-    return a % (2 * math.pi)
+    return best[1] if best else None
 
 
 def _direction_peaks(img, det, cue):
@@ -463,47 +336,8 @@ def _sequence(trace, names):
     return " → ".join(out) if out else "아무것도 안 맞음"
 
 
-CLOSE = 0.15        # 공 0.15개(지름 기준) 미만 차이면 "아슬아슬" (위치 인식·물리 오차 안)
-
-
-def fmt_balls(x):
-    """공 개수 차이를 자연스럽게: 1개 미만은 소수 둘째 자리, 0.01 미만은 '0.01개 미만'."""
-    if x < 0.01:
-        return "0.01개 미만"
-    if x < 1:
-        return f"{x:.2f}개"
-    return f"{x:.1f}개"
-
-
-def hit_margin(trace, s, upto, skip_first=False):
-    """득점 경로에서 목적구를 얼마나 여유 있게 맞혔나 (공 지름 단위, 작을수록 얇게 스침).
-    맞기 직전 수구 진행선과 목적구 중심의 거리 d로 (2r - d) / 2r. 목적구별 첫 접촉 중 가장 작은 값.
-    skip_first: 첫 충돌이 공이면 뺀다 (게임 링이 접촉 지점을 직접 보여 줘서 이미 정확함)."""
-    r = s["r"]
-    tset = set(s["targets"])
-    seen, best = set(), None
-    for j, e in enumerate(trace.events[:upto + 1]):
-        if e.kind != "ball" or e.target not in tset or e.target in seen:
-            continue
-        seen.add(e.target)
-        if skip_first and j == 0:
-            continue
-        if e.idx < 1 or e.idx >= len(trace.points):
-            continue
-        (ax, ay), (bx, by) = trace.points[e.idx - 1], trace.points[e.idx]
-        L = math.hypot(bx - ax, by - ay)
-        if L < 1e-6:
-            continue
-        cx, cy = s["pos"][e.target]
-        d = abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / L
-        m = max(0.0, (2 * r - d) / (2 * r))
-        if best is None or m < best:
-            best = m
-    return best
-
-
-def describe(trace, s, mode, names, info=None):
-    """(득점?, 한 줄 설명). info(dict)를 주면 놓친 거리(공 지름 단위)를 info["miss"]에 넣는다."""
+def describe(trace, s, mode, names):
+    """(득점?, 한 줄 설명)"""
     ok, cush = judge(trace, mode, s["targets"], s["forbidden"], s["need"])
     if ok:
         return True, "득점!"
@@ -535,11 +369,7 @@ def describe(trace, s, mode, names, info=None):
         if mode in ("4ball_finish", "3cushion"):
             n_c = sum(1 for e in trace.events[trace.events.index(first):] if e.kind == "cushion")
             extra = f", 1적구 뒤 쿠션 {n_c}개"
-        if info is not None:
-            info["miss"] = miss
-        if miss < CLOSE:          # 2.6 2차: 위치 인식 오차 안이라 단정하지 않는다
-            return False, f"아슬아슬: {_eul(names[best[0]])} 공 {fmt_balls(miss)} 차이로 비껴감 (맞을 수도 있어요){extra}"
-        return False, f"{_eul(names[best[0]])} 공 {fmt_balls(miss)} 차이로 놓침{extra}"
+        return False, f"{_eul(names[best[0]])} 공 {miss:.1f}개 차이로 놓침{extra}"
     # 목적구는 다 맞았는데 쿠션이 모자람
     c = 0
     seen = set()
@@ -567,9 +397,9 @@ def _runs(vals):
 
 
 # ---------------------------------------------------------------- 계산
-def _params_from_guide(guide, base=None):
+def _params_from_guide(guide):
     """게임 안내선에 맞춘 물리값. 맞은 뒤 수구 방향·쿠션 반사각을 게임이 보여 주는 대로 쓴다."""
-    p = Params.from_dict(base.to_dict()) if base is not None else Params()
+    p = Params()
     if not guide:
         return p, None
     if guide["kind"] == "ball" and guide.get("follow") is not None:
@@ -623,149 +453,87 @@ def _cut_at_score(tr, s):
     return Trace(points=tr.points[:e.idx + 1], events=tr.events[:k + 1], object_paths=tr.object_paths), k
 
 
-def _cut_at_foul(tr, s):
-    """득점 못 하는 경로: 상대 공(파울)을 맞으면 거기서 끝 (그 뒤는 판정·순서에 안 넣는다)."""
-    for j, e in enumerate(tr.events):
-        if e.kind == "ball" and e.target in s["forbidden"]:
-            return Trace(points=tr.points[:e.idx + 1], events=tr.events[:j + 1], object_paths=tr.object_paths)
-    return tr
-
-
 def _geo_ok(sv, s, angle, mode):
     tr = _geo(sv, s, angle)
     cut, k = _cut_at_score(tr, s)
     return k is not None and judge(cut, mode, s["targets"], s["forbidden"], s["need"])[0], tr
 
 
-def _path100(sv, s, angle, guide):
-    """힘 100% 실제 경로 (감속 포함, 멈출 때까지). 2.6: 사용자는 항상 100%로 친다.
-    첫 충돌이 공이고 게임 안내선(맞은 뒤 수구 방향)이 보이면 그 방향을 그대로 잇는다 (끌어치기 당점이 아닐 때).
-    얇게 맞는 샷은 공 위치가 0.5픽셀만 달라도 꺾이는 방향이 크게 바뀌어서, 게임이 그려 준 방향이 가장 정확하다."""
-    tr = sv.simulate(s, angle, 100)
-    if (not guide or guide.get("kind") != "ball" or guide.get("cue_dir") is None or not tr.events
-            or sv.english[1] < -1e-6):
-        return tr
-    e0 = tr.events[0]
-    if e0.kind != "ball" or e0.target != guide.get("target"):
-        return tr
-    p = sv.p
-    c0 = s["pos"][s["cue"]]
-    d1 = math.hypot(e0.x - c0[0], e0.y - c0[1]) / s["L"]
-    v_hit = p.speed_from_budget(max(0.0, p.budget(p.v0(100)) - d1))
-    a_in = math.radians(angle)
-    u = guide["cue_dir"]
-    # 맞은 뒤 속도 = 접선 성분 (안내선 방향과 들어온 방향 사이 각도로)
-    sin_cut = abs(math.cos(a_in) * float(u[0]) + math.sin(a_in) * float(u[1]))
-    v_after = v_hit * sin_cut * p.ball_loss
-    ang2 = math.degrees(math.atan2(float(u[1]), float(u[0])))
-    keep = sv.english
-    rest = trace_ball((e0.x, e0.y), ang2, v_after, s["pos"], {s["cue"], e0.target}, s["box"], s["r"], s["L"], p,
-                      max_events=20, english=(keep[0] * 0.8, 0.0))
-    base = e0.idx
-    pts = tr.points[:base + 1] + rest.points[1:]
-    evs = [e0] + [Event(e.kind, e.x, e.y, side=e.side, target=e.target, idx=e.idx + base) for e in rest.events]
-    objs = {e0.target: tr.object_paths.get(e0.target, [])}
-    objs.update(rest.object_paths)
-    return Trace(points=pts, events=evs, object_paths=objs)
-
-
 def analyze(det, aim, cfg, target=None):
     """조준 각도로 친 결과. 반환 dict (오류면 {"error": 이유}).
 
-    2.6 (실전 영상으로 다시 설계):
-    - 힘은 항상 100%: 경로를 거리 무제한으로 그리지 않고 100%로 쳤을 때 실제로 멈추는 곳까지 그린다
-      (예전엔 감속 없이 쿠션 8개까지 지그재그로 그려서 실제와 달라 보였다)
-    - 당점: 게임 화면의 당점 아이콘을 읽어서 그대로 계산에 넣는다 (못 읽으면 F2 추천 당점, 없으면 정중앙)
-    - 판정은 한 가지: 이대로 100%로 치면 득점인가
-    target: F2 추천 샷(Shot). 있으면 지금 조준이 추천 각도에서 얼마나 벗어났는지도 알려 준다.
+    target: F2 추천 샷(Shot). 있으면 그 당점으로 계산하고, 지금 조준이 추천 각도에서 얼마나 벗어났는지도 알려 준다.
+    첫 충돌 뒤 방향은 게임 안내선(링에서 나가는 선)을 그대로 따른다 (사용자가 보고 맞추는 선과 같게).
     """
     sv = config.make_solver(cfg)
     s = sv.setup(det)
     if s is None:
         return {"error": sv.fail_reason or "setup"}
     draw = bool(cfg.get("draw_mode"))
-    tip = aim.get("tip")
-    tip_src = "아이콘"
-    if tip is None:
-        if draw:
-            from .solver import DRAW
-            tip, tip_src = DRAW, "끌어치기 모드"
-        elif target is not None:
-            tip, tip_src = tuple(target.english), "추천 샷"
-        else:
-            tip, tip_src = (0.0, 0.0), "못 읽음(정중앙으로 계산)"
-    sv.english = tuple(tip)
-    matched = None
-    if not draw and sv.english[1] >= 0:
-        sv.p, matched = _params_from_guide(aim.get("guide"), sv.p)   # 이동거리 보정·실험값은 그대로
+    if draw:
+        # 끌어치기: 게임 보조 원은 실측 끌어치기 모델과 같아서(영상 104장면) 모델로 그린다
+        from .solver import DRAW
+        matched = None
+        sv.english = DRAW
+        sv.geo_power = 100              # 끌어치기는 항상 힘 100%
+    else:
+        sv.p, matched = _params_from_guide(aim.get("guide"))
+    if target is not None:
+        sv.english = tuple(target.english)
     mode = cfg["mode"]
     names = ball_names(det)
     angle = aim["angle"]
 
-    # 1) 경로: 방향 기준 (거리 제한 없음) — 2.5와 같은 판정
-    # 2.6.2: 2.6.0의 "힘 100%로 멈출 때까지" 경로와 "멈춤(대략)" 표시는 뺐다. 이동거리(감속) 값이 실측으로 확인이 안 돼서
-    # 실제로는 더 굴러가는데 멈춘다고 그리거나, 들어가는 샷을 "거리 모자람"으로 판정했다.
-    # 끌어치기(아래 당점)도 같은 이유로 거리 제한 없이 (실전 끌어치기 7샷에서 곡선은 실제와 겹침).
-    draw_like = draw or sv.english[1] <= -0.3
-    real = _geo(sv, s, angle) if draw_like else _geo_with_guide(sv, s, angle, aim.get("guide"))
-    cut0, k0 = _cut_at_score(real, s)
-    if real.events:
-        if k0 is not None:                            # 득점 뒤 쓸데없는 지그재그는 빼고 다음 한 구간까지만
-            last = min(k0 + 1, len(real.events) - 1)
-        else:                                         # 득점 아니면 앞쪽 몇 개만 (쿠션 8개 지그재그 안 그림)
-            last = min(5 if mode in ("4ball_finish", "3cushion") else 3, len(real.events) - 1)
-        e = real.events[last]
-        real = Trace(points=real.points[:e.idx + 1], events=real.events[:last + 1], object_paths=real.object_paths)
-    cut, k = _cut_at_score(real, s)
+    # 1) 방향 기준 경로 (거리 무제한), 첫 충돌 뒤는 게임 안내선 방향
+    geo = _geo(sv, s, angle) if draw else _geo_with_guide(sv, s, angle, aim.get("guide"))
+    cut, k = _cut_at_score(geo, s)
     scored = k is not None and judge(cut, mode, s["targets"], s["forbidden"], s["need"])[0]
-    # 2.6 리뷰: 판정 글귀(describe)와 순서(_sequence)가 같은 경로·같은 구간을 보게 한다.
-    # (예전엔 글귀는 경로 전체, 순서는 앞 6개 이벤트만 봐서 "쿠션 7개" vs "쿠션5", "흰공에 맞음 → 파울"인데 순서엔 흰공 없음)
-    judged = cut if k is not None else _cut_at_foul(real, s)
-    close = None                 # 2.6 2차: 공 0.15개 미만 차이 (맞았어도·놓쳤어도 단정하지 않음)
-    dir_ok = False
+    judged = cut if k is not None else geo
     if scored:
         why = "득점 경로!"
-        m = hit_margin(cut, s, k, skip_first=bool(aim.get("ring")))
-        if m is not None and m < CLOSE:
-            close = m
-            why = f"아슬아슬 득점: 공 {fmt_balls(m)} 차이로 겨우 맞음 (조금만 어긋나도 빗나갈 수 있어요)"
     else:
-        info = {}
-        _, why = describe(judged, s, mode, names, info)
-        if info.get("miss") is not None and info["miss"] < CLOSE:
-            close = info["miss"]
-        # 2.6.2: 거리(멈춤) 판정은 안 한다 → "거리가 모자랄 수 있어요" 글귀도 없음
-    stop = None                    # 2.6.2: 멈춤 위치는 표시 안 함 (이동거리 예측이 실제와 안 맞음)
+        _, why = describe(judged, s, mode, names)
 
-    # 2) 득점 경로가 아니면 조준을 조금 돌려서 되는 가장 가까운 각도 (100% 기준)
+    # 2) 힘: 실제 감속을 넣고 30~100% 전부 (예상치)
+    real = {p: sv.simulate(s, angle, p) for p in POWERS}
+    ok_powers = [p for p in POWERS if judge(real[p], mode, s["targets"], s["forbidden"], s["need"])[0]]
+    marks = []
+    for p in MARK_POWERS:
+        tr = real[p]
+        if len(tr.events) < GEO_EVENTS:
+            marks.append((p, tr.points[-1]))
+
+    # 3) 득점 경로가 아니면 조준을 조금 돌려서 되는 가장 가까운 각도
     fix = None
     if not scored:
         steps = int(FIX_RANGE / FIX_STEP)
         for kk in range(1, steps + 1):
             for sign in (1, -1):
                 a = (angle + sign * kk * FIX_STEP) % 360
-                tr = _geo(sv, s, a)
-                c2, k2 = _cut_at_score(tr, s)
-                if k2 is not None and judge(c2, mode, s["targets"], s["forbidden"], s["need"])[0]:
-                    fix = {"delta": sign * kk * FIX_STEP, "angle": a, "trace": c2, "power": 100}
+                ok, tr = _geo_ok(sv, s, a, mode)
+                if ok:
+                    pw = [p for p in POWERS if sv._ok(s, a, p)]
+                    fix = {"delta": sign * kk * FIX_STEP, "angle": a, "trace": _cut_at_score(tr, s)[0],
+                           "power": pw[0] if pw else None}
                     break
             if fix:
                 break
 
-    first = next((e for e in real.events), None)
+    first = next((e for e in geo.events), None)
     ring_gap = None
     if aim.get("ring") and first is not None:
         ring_gap = math.hypot(first.x - aim["ring"][0], first.y - aim["ring"][1]) / s["r"]
 
-    seq_tr = judged
+    seq_tr = cut if k is not None else Trace(points=geo.points, events=geo.events[:6])
+    # 추천 샷과 비교 (링 겹치기 조준 도우미)
     tgt = None
     if target is not None:
         delta = (target.angle - angle + 180) % 360 - 180          # +면 시계 방향으로 더 돌려야 함
         e0 = next((e for e in target.trace.events), None)
         tgt = {"delta": delta, "angle": target.angle, "power": target.power, "english": tuple(target.english),
                "ghost": (e0.x, e0.y) if e0 is not None else None, "ok": abs(delta) <= 0.05}
-    return {"angle": angle, "geo": real, "score_k": k, "scored": scored, "why": why, "target": tgt,
-            "sequence": _sequence(seq_tr, names), "ok_powers": [100] if scored else [], "runs": [],
-            "min_power": 100 if scored else None, "marks": [(100, stop)] if stop else [], "fix": fix, "setup": s,
+    return {"angle": angle, "geo": geo, "score_k": k, "scored": scored, "why": why, "target": tgt,
+            "sequence": _sequence(seq_tr, names), "ok_powers": ok_powers, "runs": _runs(set(ok_powers)),
+            "min_power": ok_powers[0] if ok_powers else None, "marks": marks, "fix": fix, "setup": s,
             "mode": mode, "ring": aim.get("ring"), "ring_gap": ring_gap, "matched": matched,
-            "follow": sv.p.follow, "tip": tuple(tip), "tip_src": tip_src, "close": close, "dir_ok": dir_ok}
+            "follow": sv.p.follow}

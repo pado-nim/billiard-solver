@@ -22,7 +22,7 @@ import tkinter as tk
 import numpy as np
 
 from . import aimpreview, config, render
-from .detector import detect as _raw_detect, fix_counts, complete
+from .detector import detect
 from .solver import MODES
 
 TRANSPARENT = "#010101"
@@ -154,7 +154,7 @@ class App:
                 self.msg = (f"[{kor}] 1순위: 각도 {sh.angle:.2f}° · 힘 {sh.power:.0f}% · "
                             f"당점 {render.english_text(sh.english)} · 안정성 {sh.robust:.0%}")
             else:
-                self.msg = f"[{kor}] 득점 경로를 못 찾았어요 → {render.no_shot_hint(self.cfg)}"
+                self.msg = f"[{kor}] 득점 경로를 못 찾았어요"
         elif kind == "preview":
             det, pv, err = item[1]
             if pv is not None:
@@ -182,8 +182,6 @@ class App:
                 return f"✓ 추천 각도와 일치 → 힘 {tg['power']:.0f}% · 당점 {render.english_text(tg['english'])}로 치세요"
             way = "시계" if tg["delta"] > 0 else "반시계"
             return f"추천 샷까지 {way} 방향으로 {abs(tg['delta']):.2f}° 더 (금색 목표 원에 게임 링을 겹치기)"
-        if pv.get("close") is not None or pv.get("dir_ok"):
-            return f"내 조준 {pv['angle']:.2f}°: {pv['why']}"
         if pv["scored"]:
             need = f", 필요한 힘 {pv['min_power']}% 이상(예상)" if pv["min_power"] else ", 세게 치세요"
             return f"내 조준 {pv['angle']:.2f}°: 득점 경로{need}"
@@ -259,7 +257,7 @@ class App:
 
         def work():
             try:
-                det = reuse or self.detect(img, cfg)
+                det = reuse or detect(img)
                 if det is None:
                     self.results.put(("preview", (None, None, "당구대를 못 찾았어요. 게임 화면이 보일 때 F5")))
                     return
@@ -339,17 +337,6 @@ class App:
         self.msg = f"가는 선 굵기 {px}px" + ("" if self.cfg.get("draw_mode") or self.cfg.get("thin_lines") else " (끌어치기 모드에서 적용)")
         self.redraw()
 
-    def toggle_cushion_exp(self):
-        """2.6 실험: 쿠션 회전 보정. 쿠션을 비스듬히 맞으면 회전이 붙어 다음 쿠션에서 더 넓게 튀는 현상 +
-        당점 좌우 회전 효과를 실전 영상 크기로 (s12·s15). 기본 끔 — 실제 게임에서 F5로 비교해 보고 결정."""
-        on = not self.cfg.get("cushion_spin_exp", False)
-        self._set_cfg("cushion_spin_exp", on)
-        self.msg = f"쿠션 회전 보정(실험) {'켬' if on else '끔'}"
-        if self.last is not None and not self.busy and not self.live:
-            self.solve()
-            return
-        self.redraw()
-
     def toggle_draw(self):
         on = not self.cfg.get("draw_mode", False)
         self._set_cfg("draw_mode", on)
@@ -402,21 +389,6 @@ class App:
             self.panel.win.deiconify()
         return np.asarray(shot)[:, :, :3].copy()
 
-    def detect(self, img, cfg):
-        """화면 인식 + 공 개수 보정. 4개가 다 보였던 직전 결과를 기억해 두었다가
-        큐대·조준선에 가려 공이 안 보일 때 그 자리를 다시 확인해서 쓴다."""
-        det = _raw_detect(img)
-        if det is None:
-            return None
-        mem = getattr(self, "_good_det", None)
-        if mem is not None and (max(abs(a - b) for a, b in zip(mem.table.inner, det.table.inner)) > 6
-                                or time.time() - self._good_t > 600):
-            mem = None
-        fix_counts(img, det, cfg["mode"], memory=mem)
-        if complete(det, cfg["mode"]) and not any(f.endswith("@mem") for f in det.fixed):
-            self._good_det, self._good_t = det, time.time()
-        return det
-
     def solve(self):
         self.busy = True
         self.last = None
@@ -428,7 +400,7 @@ class App:
 
         def work():
             try:
-                det = self.detect(img, cfg)
+                det = detect(img)
                 if det is None:
                     self.results.put(("solved", (None, [], None, None)))
                     return
@@ -452,8 +424,7 @@ class App:
         elif self.last is not None:
             det, shots, setup = self.last
             prims = render.build(det, shots, setup, self.cfg["mode"], self.cfg["cue_color"],
-                                 show_all=self.show_all, selected=self.selected, scale=k,
-                                 hint=render.no_shot_hint(self.cfg))
+                                 show_all=self.show_all, selected=self.selected, scale=k)
         if thin and prims:
             prims = render.thin(prims, det.radius)
         for p in prims:
@@ -496,12 +467,6 @@ class App:
         elif p[0] == "text":
             _, (x, y), t, col, size = p
             self._text(x, y, t, col, size)
-        elif p[0] == "box":                              # 반투명 배경: 점무늬(gray50)라 절반은 투명색이 비쳐 게임이 보인다
-            _, (x0, y0, x1, y1), col = p[:3]
-            try:
-                c.create_rectangle(x0, y0, x1, y1, fill=col, outline="", stipple="gray50")
-            except tk.TclError:
-                c.create_rectangle(x0, y0, x1, y1, fill="#202020", outline="")
 
     def _text(self, x, y, t, col, size, tag=None):
         f = ("Malgun Gothic", -max(8, int(size * 1.3)), "bold")

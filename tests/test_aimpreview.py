@@ -145,14 +145,12 @@ def test_target_ring_helper():
     assert pv2["target"]["ghost"] is not None
 
 
-def test_no_stop_marker_and_short_path():
-    """2.6.2: 멈춤 위치는 안 그린다 (이동거리 예측이 실제와 안 맞음). 경로는 득점 뒤 한 구간까지만 (지그재그 없음)."""
+def test_geometric_path_is_not_distance_limited():
+    """경로는 힘(거리)과 상관없이 이벤트 여러 개까지 이어져야 한다."""
     img, det, sv, s, shots = _setup(0, "4ball")
     _draw_aim(img, det, shots[0].angle, sv, s)
     det2 = detect(img)
     aim = aimpreview.read_aim(img, det2, "white")
     pv = aimpreview.analyze(det2, aim, dict(config.DEFAULT, mode="4ball"))
-    assert pv["marks"] == []
-    if pv["score_k"] is not None:
-        assert len(pv["geo"].events) <= pv["score_k"] + 2
-    assert len(pv["geo"].points) >= 2
+    assert len(pv["geo"].events) == aimpreview.GEO_EVENTS
+    assert all(len(pv["geo"].points) >= 2 for _ in [0])

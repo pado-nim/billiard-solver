@@ -28,7 +28,6 @@ class Shot:
     robust: float = 1.0        # 물리값·조준·힘·당점을 조금씩 틀리게 해 봐도 득점하는 비율 (안정성)
     english: tuple = (0.0, 0.0)  # 당점 (좌우 +오른쪽, 상하 +위), 1/3 = 1팁
     first_cushion: bool = False  # 첫 충돌이 쿠션인 샷 (부정확해서 순위를 크게 낮춤)
-    far: bool = False          # 2.6: 이동거리를 늘려야 닿는 샷 (100%로도 모자랄 수 있음)
     length: float = 0.0        # 득점 순간까지 수구가 굴러간 거리 (테이블 긴 변 배수)
 
 
@@ -80,17 +79,14 @@ def judge(trace, mode, targets, forbidden, need=None):
 class Solver:
     def __init__(self, params: Params = None, mode="4ball", cue_color="white",
                  angle_step=0.25, powers=(30, 40, 50, 60, 70, 80, 90, 100), finish_targets="reds",
-                 power_pick=0.65, use_spin=True, draw_mode=False, fixed_power=100):
+                 power_pick=0.65, use_spin=True, draw_mode=False):
         self.p = params or Params()
         self.finish_targets = finish_targets
         self.power_pick = power_pick      # 득점 힘 범위 중 어디를 추천할지 (0=최소, 0.5=가운데, 1=최대)
         self.mode = mode
         self.cue_color = cue_color
-        # 2.6: 계산이 빨라서(샷 하나 0.05초) 4구 마무리·3구는 0.1° 간격으로 촘촘히 찾는다 (가는 길을 놓치지 않게)
-        self.angle_step = min(angle_step, 0.1) if mode in ("4ball_finish", "3cushion") else angle_step
-        # 2.6: 실전에서는 항상 힘 100%로 친다 → 힘은 고정하고 각도·당점만 찾는다 (None이면 예전처럼 힘도 찾음)
-        self.fixed_power = fixed_power
-        self.powers = (fixed_power,) if fixed_power else powers
+        self.angle_step = angle_step
+        self.powers = powers
         self.use_spin = use_spin
         self.draw_mode = draw_mode        # 끌어치기 모드: 모든 샷을 당점 맨 아래(6시 2팁)로
         self.english = (0.0, 0.0)         # simulate가 쓰는 현재 당점
@@ -177,15 +173,13 @@ class Solver:
 
     def _power_range(self, s, ang, pw):
         lo = hi = pw
-        if self.fixed_power:
-            return lo, hi
         while lo - 5 >= 5 and self._ok(s, ang, lo - 5):
             lo -= 5
         while hi + 5 <= 100 and self._ok(s, ang, hi + 5):
             hi += 5
         return lo, hi
 
-    MC_N = 64
+    MC_N = 32
     MIN_ROBUST = 0.10      # 이보다 낮은 안정성은 '경로 없음'으로 본다
 
     def _mc_success(self, s, ang, pw, n=None):
@@ -204,7 +198,7 @@ class Solver:
             for _ in range(n):
                 q = Params.from_dict(base.to_dict())
                 q.follow = base.follow + rng.gauss(0, 0.08)
-                q.decel = base.decel * math.exp(rng.gauss(0, 0.25))   # 2.6: 실전 이동거리 불확실 → 넓게
+                q.decel = base.decel * math.exp(rng.gauss(0, 0.18))
                 q.cushion_e = min(1.0, base.cushion_e * (1 + rng.gauss(0, 0.03)))
                 q.cushion_f = min(1.05, q.cushion_e * (base.cushion_f / max(base.cushion_e, 1e-6)) * (1 + rng.gauss(0, 0.08)))  # f는 신뢰도 낮음
                 q.cushion_offset = base.cushion_offset + rng.gauss(0, 0.07)
@@ -215,7 +209,7 @@ class Solver:
                 self.p = q
                 if ex or ey:
                     self.english = clamp_tip((ex + rng.gauss(0, 0.08), ey + rng.gauss(0, 0.08)))
-                pwn = 0.02 if (self.draw_mode or self.fixed_power) else 0.07   # 항상 100%로 친다 → 힘 오차 작음
+                pwn = 0.02 if self.draw_mode else 0.07          # 끌어치기는 항상 100%로 친다 → 힘 오차 작음
                 ok += self._ok(s, ang + rng.gauss(0, 0.12), max(5.0, min(100.0, pw * (1 + rng.gauss(0, pwn)))))
         finally:
             self.p, self.english = keep_p, keep_e
@@ -244,8 +238,8 @@ class Solver:
         ang, win = got
         lo, hi = self._power_range(s, ang, pw)
         mid = round((lo + (hi - lo) * self.power_pick) / 5) * 5
-        if self.draw_mode or self.fixed_power:
-            mid = pw                              # 힘 100% 고정
+        if self.draw_mode:
+            mid = pw                              # 끌어치기는 힘 100% 고정
         if mid != pw:
             got2 = self._refine(s, ang, mid, max(win, 0.5))
             if got2 is not None:
@@ -308,11 +302,11 @@ class Solver:
             spin = []
             tiers = [[x for x in center if not x.first_cushion]]
             if self.use_spin and not tiers[0]:
-                spin = [x for e in ENGLISH for x in self._search(s, e, 0.5, self.powers)]
+                spin = [x for e in ENGLISH for x in self._search(s, e, 0.5, (40, 60, 80, 100))]
                 tiers.append([x for x in spin if not x.first_cushion])
             tiers.append([x for x in center if x.first_cushion])
             if self.use_spin and not any(tiers):
-                spin = spin or [x for e in ENGLISH for x in self._search(s, e, 0.5, self.powers)]
+                spin = spin or [x for e in ENGLISH for x in self._search(s, e, 0.5, (40, 60, 80, 100))]
                 tiers.append([x for x in spin if x.first_cushion])
         finally:
             self.english = (0.0, 0.0)
@@ -324,24 +318,6 @@ class Solver:
                 if len(picked) >= top_n:
                     break
                 if all(_angdiff(sh.angle, q.angle) > 3.0 for q in picked):
-                    picked.append(sh)
-        if not picked and self.mode in ("4ball_finish", "3cushion") and self.fixed_power:
-            # 2.6: 4구 마무리·3구에서 경로가 하나도 없으면, 실제 공이 예상보다 더 굴러가는 경우
-            # (실전 영상 12샷 중 절반 정도)를 생각해 이동거리를 30% 늘려 다시 찾는다. 찾으면 '거리 아슬아슬'로 표시.
-            keep = self.p
-            try:
-                q = Params.from_dict(keep.to_dict())
-                q.decel = keep.decel / 1.3
-                self.p = q
-                far = [x for x in self._search(s, (0.0, 0.0), self.angle_step, self.powers) if not x.first_cushion]
-            finally:
-                self.p = keep
-                self.english = (0.0, 0.0)
-            for sh in sorted([x for x in far if x.robust >= self.MIN_ROBUST], key=lambda x: -x.score):
-                if len(picked) >= top_n:
-                    break
-                if all(_angdiff(sh.angle, q.angle) > 3.0 for q in picked):
-                    sh.far = True
                     picked.append(sh)
         return picked, s
 
@@ -361,8 +337,6 @@ def _solve_draw_impl(self, s, top_n):
         return sum(1 for e in x.trace.events[:k] if e.kind == "cushion")
     tiers = [[x for x in shots if cush_before_score(x) == 0], [x for x in shots if cush_before_score(x) > 0]]
     tiers = [[x for x in t if x.robust >= self.MIN_ROBUST] for t in tiers]
-    if tiers[0]:
-        tiers = tiers[:1]        # 2.6: 바로 유턴하는 예술구가 있으면 쿠션 끼는 유턴은 섞지 않는다
     if not any(tiers):
         self.fail_reason = "no_uturn"
     picked = []

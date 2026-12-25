@@ -33,11 +33,8 @@ class Params:
     ball_loss: float = _C("ball_loss")             # 공 충돌 뒤 수구 속도 배율
     obj_transfer: float = _C("obj_transfer")       # 맞은 공이 받는 속도 (법선 속도 대비)
     follow: float = _C("follow")                   # 공에 맞은 뒤 수구가 앞으로 밀리는 정도 (0 = 90도 법칙)
-    ball_rk: float = _C("ball_rk")                 # 공 충돌 반지름 / 화면에 그려진 공 반지름
     cushion_offset: float = _C("cushion_offset")   # 쿠션 충돌선이 인식한 쿠션선보다 안쪽인 정도 (공 반지름 단위)
     stop_speed: float = 0.005                      # 이 속도(L/s) 아래면 정지
-    run_k: float = _C("run_k")                     # 쿠션이 만드는 회전(러닝 잉글리시) 세기
-    roll_w: float = _C("roll_w")                   # 정중앙 당점: 공 맞을 때 남은 전진 회전 (수구 속도 단위)
     top_k: float = _C("top_k")                     # 상하 당점 1(3팁)일 때 follow에 더해지는 양
     side_k: float = _C("side_k")                   # 좌우 당점 1(3팁)일 때 쿠션에서 옆으로 밀리는 속도 (법선 속도 대비)
     side_decay: float = _C("side_decay")           # 쿠션 한 번 맞을 때마다 남는 좌우 회전 비율
@@ -165,7 +162,7 @@ def trace_ball(start, angle_deg, speed, balls, skip, box, r, table_len, p: Param
     vx, vy = speed * math.cos(a), speed * math.sin(a)       # L/s
     tr = Trace(points=[(px, py)])
     gone = set(skip)
-    R2 = 2 * r * p.ball_rk                     # 공끼리 닿는 거리 (그려진 공보다 충돌 크기가 작을 수 있음)
+    R2 = 2 * r
     side = float(english[0])                  # 남아 있는 좌우 회전
     top = float(english[1])                   # 공에 처음 맞을 때 쓰이는 상하 회전
 
@@ -232,27 +229,16 @@ def trace_ball(start, angle_deg, speed, balls, skip, box, r, table_len, p: Param
             tr.events.append(Event("cushion", px, py, side=wall, idx=len(tr.points) - 1))
             onx, ony = {"L": (-1.0, 0.0), "R": (1.0, 0.0), "T": (0.0, -1.0), "B": (0.0, 1.0)}[wall]
             vn_in = abs(vx * onx + vy * ony)
-            vin_x, vin_y = vx, vy
             g = p.reflect_ratio(vx, vy) if wall in ("L", "R") else p.reflect_ratio(vy, vx)   # 게임 안내선 반사 비율
-            cm = getattr(p, "_cush_mult", None)                # 분석용: 쿠션별 반사 비율 배율
-            if cm:                                             # (평소엔 안 씀 → 쿠션 세기 생략, 계산 빠르게)
-                ncush = sum(1 for e in tr.events if e.kind == "cushion") - 1
-                if ncush in cm:
-                    g *= cm[ncush]
             if wall in ("L", "R"):
                 vx, vy = -vx * p.cushion_e, vy * g * p.cushion_e
             else:
                 vx, vy = vx * g * p.cushion_e, -vy * p.cushion_e
-            vin_sp = math.hypot(vin_x, vin_y)
             if abs(side) > 1e-6:
                 # 좌우 회전: 오른쪽 당점으로 위쪽 쿠션에 맞으면 오른쪽으로 튄다
                 kick = p.side_k * side * vn_in
                 vx, vy = vx - kick * ony, vy + kick * onx
                 side *= p.side_decay
-            if p.run_k and vin_sp > 1e-9:
-                # 쿠션 마찰로 생기는 회전(러닝 잉글리시): 쿠션을 비스듬히 맞으면 진행 방향 회전이 붙어
-                # 다음 쿠션에서 더 넓게 튄다. 크기 ∝ 입사 방향의 쿠션 평행 성분
-                side += p.run_k * (onx * vin_y - ony * vin_x) / vin_sp
             # 실제 공: 쿠션 직후엔 게임 안내선 방향으로 나가다가 bend_dist 뒤 더 넓은 각도로 휜다
             if p.bend_dist > 0:
                 if wall in ("L", "R"):
@@ -275,21 +261,11 @@ def trace_ball(start, angle_deg, speed, balls, skip, box, r, table_len, p: Param
                                  balls, set(others), box, r, table_len, p, max_events=3, follow_objects=False)
                 tr.object_paths[i] = sub.points
             vc = math.hypot(vx, vy)
-            # 공 맞은 뒤 수구: 맞는 순간엔 접선(게임 안내선)으로 나가고, 남아 있는 회전 때문에
-            # 미끄러지며 휜다 (포물선). w = 접촉 순간 회전 (수구 속도 단위, +역회전 / -전진 회전)
-            #  · 끌어치기(아래 당점): 2026-12-17 연습 모드 유턴 궤적 → 맨 아래 당점 w = +1.06, 힘 100%에선 거리 감소 없음
-            #  · 정중앙/위 당점: 2026-12-19 실전 영상 → 공이 굴러가며 생긴 전진 회전 w = -roll_w (앞으로 휨)
-            dn = min(1.0, -top / (2 / 3)) if top < 0 else 0.0              # 아래 당점 정도 0~1
-            draw_on = dn > 0 and p.draw_w0 > 0
-            w_c = 0.0
-            if draw_on and vc > 1e-9 and v_start > vc:
-                # 2.6.1: 끌어치기 곡선은 첫 공까지 감속 없이(친 속도 그대로) 맞았다고 보고 계산한다.
-                # 유턴 곡선 값(1.06·5.5)이 이 조건에서 맞춘 값이고, 실전 영상 끌어치기 7샷에서도 이쪽이 실제 궤적과 더 맞았다
-                # (2.6.0은 감속된 속도로 휘게 해서 곡선이 작아짐 → 끌어치기가 덜 맞았음).
-                k_ = v_start / vc
-                vx, vy, vn, vc = vx * k_, vy * k_, vn * k_, v_start
-            if draw_on:
-                w_max = p.draw_w0 * dn
+            if top < -1e-6 and p.draw_w0 > 0:
+                # 끌어치기 (2026-12-17 연습 모드 영상: 게임 보조 원 104장면 + 실제 궤적).
+                # 맞은 직후엔 접선으로 나가고, 남은 역회전 때문에 미끄러지며 뒤로 휜다 (포물선).
+                # 역회전은 첫 공까지 굴러가는 동안 줄어든다: 멀수록, 약하게 칠수록 덜 끌린다.
+                w_max = p.draw_w0 * min(1.0, -top / (2 / 3))
                 lam0 = v_start * v_start / max(p.slide_g, 1e-6)          # 길이 (L)
                 q = 1 - 2 * (trav / L) / max(lam0, 1e-9)
                 x = 1 - math.sqrt(q) if q > 0 else 1.0
@@ -298,19 +274,17 @@ def trace_ball(start, angle_deg, speed, balls, skip, box, r, table_len, p: Param
                 else:
                     xd = x * p.draw_decay
                     w_c = max(0.0, (w_max - 2.5 * xd) / (1 - xd)) if xd < 1 else 0.0
-            w_c -= p.roll_w * (1.0 - dn)
-            # 2.6 리뷰: top_k는 2.5까지처럼 follow에 더한다 (미끄럼 모델로 옮기면 top_k≠0일 때 방향이 2.5와 달라짐).
-            # 끌어치기일 땐 2.5처럼 follow 없이 접선에서 출발.
-            fol = 0.0 if draw_on else (p.follow + p.top_k * top) * max(vn, 0.0)
-            tx_, ty_ = (vx - vn * nx + fol * nx) * p.ball_loss, (vy - vn * ny + fol * ny) * p.ball_loss
-            vx, vy = tx_, ty_
-            if abs(w_c) > 1e-6 and p.slide_g > 0:
+                tx_, ty_ = (vx - vn * nx) * p.ball_loss, (vy - vn * ny) * p.ball_loss
                 sx_, sy_ = tx_ + w_c * vc * dx, ty_ + w_c * vc * dy        # 바닥 접점 미끄럼 속도
                 sl = math.hypot(sx_, sy_)
-                if sl > 1e-6:
+                vx, vy = tx_, ty_
+                if w_c > 0 and sl > 1e-6:
                     T = 2 / 7 * sl / p.slide_g
                     K = 12
                     slide = [-p.slide_g * sx_ / sl, -p.slide_g * sy_ / sl, T / K, K]
+            else:
+                fol = (p.follow + p.top_k * top) * max(vn, 0.0)
+                vx, vy = (vx - vn * nx + fol * nx) * p.ball_loss, (vy - vn * ny + fol * ny) * p.ball_loss
             top = 0.0                              # 상하 회전은 첫 충돌에서 쓰인다
             side *= 0.8
     return tr
