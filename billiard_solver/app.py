@@ -22,7 +22,7 @@ import tkinter as tk
 import numpy as np
 
 from . import aimpreview, config, render
-from .detector import detect
+from .detector import detect as _raw_detect, fix_counts, complete
 from .solver import MODES
 
 TRANSPARENT = "#010101"
@@ -257,7 +257,7 @@ class App:
 
         def work():
             try:
-                det = reuse or detect(img)
+                det = reuse or self.detect(img, cfg)
                 if det is None:
                     self.results.put(("preview", (None, None, "당구대를 못 찾았어요. 게임 화면이 보일 때 F5")))
                     return
@@ -389,6 +389,21 @@ class App:
             self.panel.win.deiconify()
         return np.asarray(shot)[:, :, :3].copy()
 
+    def detect(self, img, cfg):
+        """화면 인식 + 공 개수 보정 (2.5.2). 4개가 다 보였던 직전 결과를 기억해 두었다가
+        큐대·조준선에 가려 공이 안 보일 때 그 자리를 다시 확인해서 쓴다. 물리·계산 값은 안 건드림."""
+        det = _raw_detect(img)
+        if det is None:
+            return None
+        mem = getattr(self, "_good_det", None)
+        if mem is not None and (max(abs(a - b) for a, b in zip(mem.table.inner, det.table.inner)) > 6
+                                or time.time() - self._good_t > 600):
+            mem = None
+        fix_counts(img, det, cfg["mode"], memory=mem)
+        if complete(det, cfg["mode"]) and not any(f.endswith("@mem") for f in det.fixed):
+            self._good_det, self._good_t = det, time.time()
+        return det
+
     def solve(self):
         self.busy = True
         self.last = None
@@ -400,7 +415,7 @@ class App:
 
         def work():
             try:
-                det = detect(img)
+                det = self.detect(img, cfg)
                 if det is None:
                     self.results.put(("solved", (None, [], None, None)))
                     return
